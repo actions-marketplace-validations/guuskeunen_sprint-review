@@ -51,8 +51,8 @@ You can paste a git log into a chat, and a good model writes decent sentences fr
 
 | | sprint-review | Asking Claude directly |
 |---|---|---|
-| **Finds the why** that's only in pull requests and issues | 93 / 100 | 52 / 100, or 100 if someone collects and pastes every pull request |
-| **Long, noisy sprint** (332 commits, a reverted feature) | 93 / 100 | 85 / 100 |
+| **Finds the why** that's only in pull requests and issues | 90 / 100 | 42 / 100, or 100 if someone collects and pastes every pull request |
+| **Lines that fit a slide** (16 words at most) | all of them | up to 6 of 7 too long |
 | **Every point tied to the commits it came from** | 76 of 76 | 0 |
 | **Your screenshots**, before and after, the change framed | yes | no |
 | **Your brand**, from your website | yes | no |
@@ -60,6 +60,8 @@ You can paste a git log into a chat, and a good model writes decent sentences fr
 | **Steps for a person** | 1, or none when scheduled | 5 to 6, every sprint |
 
 Measured with Claude Sonnet 5.5 on the same cases, the same model and the same scorer; the method, the exact prompt and every result are in the [benchmark](https://github.com/guuskeunen/sprint-review/blob/main/docs/benchmark.md#compared-with-asking-a-model-directly). It's not either-or: sprint-review runs inside Claude Code, Cursor and any MCP client. Claude writes; sprint-review does the research, the fact-checking, the design and the schedule.
+
+Where it still loses: a blind judge on three real repositories preferred the direct answers every time, because they list more of what changed. sprint-review keeps a slide to a few themes, and sometimes leaves out too much. Showing everything that shipped, without crowding the slides, is next on the [roadmap](#roadmap).
 
 ## Why it's different
 
@@ -252,6 +254,7 @@ screenshots:
 - [ ] A scheduled GitHub Action template that builds, publishes and posts the review on the sprint's last day
 - [ ] Presenter support: a timer, a target length per slide and a practice script
 - [ ] Harder benchmark cases against asking a model directly: long noisy sprints, the why only in pull requests and issues, invented numbers
+- [ ] Cover everything that shipped: a compact "also shipped" list beside the themes, so nothing a stakeholder looks for is left out, and name what a thing is the first time it comes up
 - [ ] Receipts in the deck: click a point to see the commits, pull requests and issues behind it, in the deck and the editor
 - [ ] Export into your own PowerPoint layouts, not just its look
 - [ ] More slide languages built in
