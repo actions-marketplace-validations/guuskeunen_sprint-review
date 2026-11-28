@@ -235,6 +235,7 @@ screenshots:
 - [ ] More places to deliver: Microsoft Teams, email, Confluence, Notion, GitHub Pages, Google Slides
 - [ ] A scheduled GitHub Action template that builds, publishes and posts the review on the sprint's last day
 - [ ] Presenter support: a timer, a target length per slide and a practice script
+- [ ] Harder benchmark cases against asking a model directly: long noisy sprints, the why only in pull requests and issues, invented numbers
 - [ ] Export into your own PowerPoint layouts, not just its look
 - [ ] More slide languages built in
 
