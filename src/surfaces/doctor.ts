@@ -6,6 +6,7 @@ import type { Config, TrackerConfig } from '../config.ts';
 import { githubToken } from '../git/github.ts';
 import { jiraAccess } from '../issues/jira.ts';
 import { History } from '../git/history.ts';
+import { findChangelog } from '../git/releases.ts';
 import { bedrockAuth, clientFor, isLocal, keyEnvFor, PRESETS } from '../ai/providers.ts';
 import { ModelError, refusesTools, type ModelClient, type ModelRequest } from '../ai/model.ts';
 import { forModel } from '../ai/pictures.ts';
@@ -35,6 +36,7 @@ export async function doctorChecks(config: Config, cwd = process.cwd(), env = pr
     history.assertUsable(range);
     const at = range.kind === 'dates' && range.at ? `, sprint read on ${range.at}` : '';
     add(true, `Git history readable in ${relative(cwd, config.repo) || '.'}${at}`);
+    add(true, releaseNotesLine(config, history, range.kind === 'dates' ? (range.at ?? 'HEAD') : 'HEAD', env));
     const missed = missedWork(range, config, history);
     if (missed) add(false, missed.replace(/ Pass --to.*$/, ''), 'Set sprint.branch in the config, or pass --to with that branch.');
   } catch (e) {
@@ -107,6 +109,16 @@ export async function doctorChecks(config: Config, cwd = process.cwd(), env = pr
   const major = Number(process.versions.node.split('.')[0]);
   add(major >= 22, `Node ${process.versions.node}`, 'sprint-review needs Node 22 or newer.');
   return lines;
+}
+
+/** Where release notes come from: the changelog file found, and whether GitHub releases are read. */
+function releaseNotesLine(config: Config, history: History, revision: string, env: NodeJS.ProcessEnv): string {
+  const file = findChangelog(history, revision, config.changelog);
+  const changelog = config.changelog === null ? 'changelog off' : file ? `changelog ${file}` : `no changelog (looked for ${config.changelog.join(', ')})`;
+  const token = env.GITHUB_TOKEN || env.GH_TOKEN;
+  const g = config.github.releases;
+  const releases = g === 'off' ? 'GitHub releases off' : g === 'on' || token ? 'GitHub releases on' : 'GitHub releases off (no GITHUB_TOKEN)';
+  return `Release notes: ${changelog}, ${releases}`;
 }
 
 /** Which trackers issues are read from, and whether each has its token. Only presence: the trackers are not asked. */

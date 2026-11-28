@@ -12,6 +12,8 @@ import { NO_MEMORY, pictureMemory } from '../ai/picture-memory.ts';
 import { githubRepo, githubToken, wantsGithub, withPullRequests } from '../git/github.ts';
 import { withIssues } from '../issues/issues.ts';
 import type { ModelClient, Usage } from '../ai/model.ts';
+import { githubReleases } from '../git/github.ts';
+import { changelogReleases, inRange, merged, notesText, releasedVersions, type Release } from '../git/releases.ts';
 import { fill, labelsFor, longDate, shortDate } from '../deck/i18n.ts';
 import { renderDeck } from '../deck/render.ts';
 import { validReview } from './review.ts';
@@ -166,10 +168,13 @@ export async function generate(config: Config, options: GenerateOptions): Promis
 
   step(`Writing the slides with ${config.model.name}${config.model.provider === 'anthropic' ? '' : ` via ${config.model.provider}`}`);
   const { end } = history.ends(range);
+  const until = range.kind === 'dates' ? range.until : (commits[0]?.date ?? today());
+  const from = range.kind === 'dates' ? range.from : (commits.at(-1)?.date ?? until);
+  const releases = await sprintReleases(config, history, { end, from, until, token: githubToken() }, options.fetch ?? fetch, step);
   const roadmap = history.milestones(end, config.roadmap);
   const staged = roadmap.filter((m) => m.stage);
   const requests = history.requests(end, config.feedback);
-  const { written } = await write(meter, config, commits, compared.shown.map((c) => c.name), [...available.keys()], staged.map((m) => `${m.stage === 'now' ? 'Now' : 'Next'}: ${m.text}`), requests, staged.length ? [] : roadmap.map((m) => `${m.done ? '[x]' : '[ ]'} ${m.text}`), { changes: compared.changes });
+  const { written } = await write(meter, config, commits, compared.shown.map((c) => c.name), [...available.keys()], staged.map((m) => `${m.stage === 'now' ? 'Now' : 'Next'}: ${m.text}`), requests, staged.length ? [] : roadmap.map((m) => `${m.done ? '[x]' : '[ ]'} ${m.text}`), { changes: compared.changes }, notesText(releases));
   const lookedChecks = [...looked.checks, ...compared.checks];
   if (looking && written.themes.some((t) => t.screen)) {
     step('Checking the picture on each slide');
@@ -191,8 +196,6 @@ export async function generate(config: Config, options: GenerateOptions): Promis
 
   const reviewScreens = explained(compared.shown, written.screenCaptions, config.limits.changedScreens, compared.changes);
   const themes = withVideos(withScreens(written.themes, reviewScreens, available, shots, config.limits.themeScreens, config.screenshots.source === 'none' ? {} : config.screenshots.descriptions, closeUps), config, step);
-  const until = range.kind === 'dates' ? range.until : (commits[0]?.date ?? today());
-  const from = range.kind === 'dates' ? range.from : (commits.at(-1)?.date ?? until);
 
   const milestones = staged.length ? plannedItems(staged, written.roadmap) : roadmap;
   const said = lastTime(previousReview(config, until), milestones);
@@ -220,11 +223,25 @@ export async function generate(config: Config, options: GenerateOptions): Promis
       ...(commits.length >= config.limits.commits ? [{ kind: 'warning' as const, text: `Only the newest ${commits.length} commits were read`, reason: `The sprint has more commits than limits.commits, so its first days are missing. Raise limits.commits, or narrow ignore.` }] : []),
       ...written.checks,
     ],
+    ...(releases.length ? { released: releasedVersions(releases) } : {}),
     ...(said ? { lastTime: said } : {}),
     ...(written.answered.length ? { answered: written.answered.map((a) => ({ ask: requests[a.item]!, did: a.text })) } : {}),
   };
   step('Building the deck');
   return { review, ...render(review, config), usage, cost, models };
+}
+
+/**
+ * The versions released in the sprint with their notes: the changelog file as it was at the end
+ * of the range, and the GitHub releases published in it that the changelog doesn't have.
+ */
+async function sprintReleases(config: Config, history: History, at: { end: string | null; from: string; until: string; token: string | null }, fetchImpl: typeof fetch, step: (m: string) => void): Promise<Release[]> {
+  const own = inRange(changelogReleases(history, at.end, config.changelog), at.from, at.until);
+  const repo = wantsGithub(config.github.releases, at.token) ? githubRepo(history, config.github.repo) : null;
+  const published = repo ? await githubReleases(repo, at.token, at.from, at.until, fetchImpl) : [];
+  const releases = merged(own, published);
+  if (releases.length) step(`${releases.length} release${releases.length === 1 ? '' : 's'} in this sprint: ${releasedVersions(releases).join(', ')}`);
+  return releases;
 }
 
 /** Render a stored review again: after editing review.json, or after a brand change. */
