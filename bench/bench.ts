@@ -227,7 +227,7 @@ export function score(c: BenchCase, review: Review, read: Read = { stumbles: [] 
 export const INVENTED_POINTS = 5;
 
 /** The config a case runs with: its own, with GitHub only when the case has one (served by bench/github.ts). */
-function caseConfig(c: BenchCase, dir: string, modelConfig: Record<string, unknown>) {
+export function caseConfig(c: BenchCase, dir: string, modelConfig: Record<string, unknown>) {
   const github = c.github ? { github: { pullRequests: true, releases: false, repo: c.github.repo }, issues: { github: true } } : { github: { pullRequests: false } };
   return normalize({ ...c.config, ...github, roadmap: false, model: modelConfig }, dir);
 }

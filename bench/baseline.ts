@@ -23,7 +23,7 @@ import { buildRepo, caseCommits, failed, isFatal, readNotes, report, score, spri
 export const BASELINE_SYSTEM = 'You are a helpful assistant.';
 
 /** How a person names the audience presets in a chat message. Anything else is used as written. */
-const AUDIENCE_WORDS: Record<string, string> = {
+export const AUDIENCE_WORDS: Record<string, string> = {
   business: 'our business stakeholders (marketing, sales and support)',
   executives: 'management',
   customers: 'our customers',
