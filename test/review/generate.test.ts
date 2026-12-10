@@ -355,6 +355,12 @@ test('a theme whose change is in one part of its desktop picture shows a close-u
   assert.equal(await size(off.review.themes.find((t) => t.title === title)!.screen!.image), await size(first.review.themes[pictured]!.screen!.image), 'screenshots.closeUps: false keeps the whole picture');
 });
 
+test('a before-and-after slide frames the change its caption is about: the model\'s box wins over the first pixels that changed', async () => {
+  const box = { x: 0.003, y: 0.893, w: 0.644, h: 0.107 };
+  const { review } = await generate(demoConfig(demoRepo()), { model: new FakeModel({ unchanged: 'Workshop planner', changeArea: { screen: 'Customer page', box } }), range });
+  assert.deepEqual(review.screens.find((s) => s.name === 'Customer page')!.focus, box);
+});
+
 test('a cover set to a screen the review lacks, or to a logo there is none of, says so in the check log', async () => {
   const dir = demoRepo();
   const checks = async (cover: Record<string, unknown>) => (await generate(demoConfig(dir, { deck: { cover } }), { model: new FakeModel(), range })).review.checks.filter((c) => c.text === 'Cover picture');
