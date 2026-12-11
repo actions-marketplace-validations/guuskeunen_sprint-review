@@ -47,7 +47,7 @@ jobs:
       # through the tags, so the checkout is the workflow's branch, with today's config (an older
       # tag may have none). In a folder of its own: in the package's own folder npx would look
       # for sprint-review in this checkout, unbuilt, instead of installing the published version.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         if: steps.key.outputs.present == 'true'
         with:
           fetch-depth: 0
