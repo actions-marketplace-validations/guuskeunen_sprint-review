@@ -4,7 +4,7 @@
 Yes: use a local model with Ollama or LM Studio. The slides are plainer than with Claude, but nothing leaves your machine. See [models](models.md#ollama-local) and [security and privacy](security.md).
 
 ### Does it send my code to an AI?
-No. It sends commit messages and file names of the sprint, pull request titles and descriptions when a GitHub token is set, plus your product description. Never source code, diffs, screenshots or usage numbers. See [what is sent](how-it-works.md#what-is-sent-to-the-ai).
+No. It sends commit messages and file names of the sprint, pull request titles and descriptions when a GitHub token is set, the issues they close (and Linear or Jira issues when you turn those on), plus your product description. Never source code, diffs or usage numbers. When you set up screenshots, they're sent too, to check each slide's picture; `screenshots.check: false` keeps them local. See [what is sent](how-it-works.md#what-is-sent-to-the-ai).
 
 ### Which AI does it use?
 Anthropic's Claude by default, through your own API key. Also Amazon Bedrock, Azure OpenAI, OpenAI, OpenRouter, Gemini, Mistral, and local models with Ollama or LM Studio: see [models and providers](models.md). With the library you can plug in any model yourself ([custom model client](library.md#your-own-model-client)).
@@ -24,8 +24,14 @@ No. They help (a `ci:` commit is never a theme), but anything works.
 ### Does it work with monorepos?
 Yes. Set `productPaths` to the folders that hold product code, such as `apps/web/src/`.
 
+### Can it review only our n8n workflows?
+Yes, when the workflows are in git (n8n's source control, or an export you commit). Set `onlyPaths: [workflows/]` to leave other work out, and `n8n: { workflows: [workflows/] }` so each commit says what changed in the workflow, even when its message is just "Updated 3 workflows". See [the n8n guide](guides/n8n-workflows.md).
+
 ### Can I use it for release notes instead of sprints?
 Yes: `--from v1.4.0 --to v1.5.0`. `review.md` works well as release notes.
+
+### Does it read our changelog or release notes?
+Yes. The versions of your `CHANGELOG.md` (or `CHANGES.md`, `HISTORY.md`) dated inside the sprint, and with a GitHub token the GitHub releases published in it, go to the writer. They're written for users already, so the slides take their wording and their split into features and fixes. They never add a theme on their own: every point still has to name real commits. The deck's headline slide shows what was released (*Released 0.6.0*). `changelog: false` and `github: { releases: false }` turn it off.
 
 ### Which languages?
 The AI writes the content in any language. Slide labels ship in English, Dutch, German, French and Spanish; override them for others.
@@ -40,7 +46,7 @@ No, on purpose. It runs where your code is, with your key, and produces a file. 
 Any modern browser. No internet: everything is inside the one file.
 
 ### Can I edit the deck in PowerPoint or Keynote?
-Yes: `--pptx` (or `output.pptx: true`) also writes `deck.pptx`, editable, with the speaker notes in the notes pane. Keynote opens it too.
+Yes: with `pptxgenjs` installed, every review also writes `deck.pptx` (`--pptx` for one run, `output.pptx: false` to turn it off), editable, with the speaker notes in the notes pane. Keynote opens it too.
 
 ### Is it free?
 The tool is free and open source (MIT). You pay your model provider for the API calls.

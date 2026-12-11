@@ -11,8 +11,8 @@ _November 3 to November 16, 2026 · Northside Cycles_
 
 ## Last sprint
 
-- [x] One customer page for online store, register and workshop
-- [x] Read repair tickets from a photo
+- [x] One customer page for online store, register and workshop (Customer page)
+- [x] Read repair tickets from a photo (Repair tickets)
 - [ ] Text message when the bike is ready
 
 ## Customer page
@@ -58,11 +58,42 @@ Labels look the same everywhere, and tables work on a phone.
 - **Workshop planner**: Look at the progress bar and the counts per status.
 - **Repairs (phone)**: The table now scrolls sideways instead of squeezing its columns.
 
+## What changes for you
+
+**Marketing**
+
+- The customer page shows every purchase, repair and service of a customer
+- Service reminders can start from the next service on each bike card
+
+**Sales**
+
+- The front desk sees which bikes a customer owns before suggesting a new one
+- Online orders and repairs show together, each with its source
+
+**Support**
+
+- A photo of a paper ticket becomes a repair, no typing
+- Merged customers stop coming back as duplicates
+
+## Everything else users will notice
+
+- Customers pick a pickup time when they book online
+- The repairs list sorts by due date
+- Receipts show which branch did the repair
+
 ## Also shipped
 
 - Maintenance: Vite is up to date
 
 ## Roadmap
+
+What this sprint moved:
+
+- Workshop planner per branch: Workshop planner
+- One customer page for online store, register and workshop: Customer page
+- Read repair tickets from a photo: Repair tickets
+
+Outside the roadmap: Duplicate customers, Look and feel
 
 4 of 6 milestones reached
 

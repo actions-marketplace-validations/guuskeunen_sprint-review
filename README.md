@@ -8,8 +8,8 @@
 </p>
 
 <p align="center">
-  <b>Turn a sprint's git history into a review deck anyone can follow.</b><br>
-  AI writes the words. Code checks every claim. You click publish.
+  <b>Your sprint review, built from what actually shipped.</b><br>
+  Every line traced to a commit, your screenshots and brand, delivered every sprint without anyone writing or pasting anything.
 </p>
 
 <p align="center">
@@ -18,6 +18,8 @@
   <a href="https://github.com/marketplace/actions/sprint-review-deck"><img src="https://img.shields.io/badge/GitHub%20Action-ready-b8914a?labelColor=16161b" alt="GitHub Action"></a>
   <a href="https://github.com/guuskeunen/sprint-review/blob/main/docs/integrations.md#claude-code-cursor-and-other-mcp-clients"><img src="https://img.shields.io/badge/MCP-server-b8914a?labelColor=16161b" alt="MCP server"></a>
   <a href="https://mcpservers.org/servers/guuskeunen/sprint-review"><img src="https://mcpservers.org/badge.svg" alt="Listed on mcpservers.org" height="20"></a>
+  <a href="https://mcprush.com/to/sprint-review-mcp?ref=badge"><img src="https://mcprush.com/badge/sprint-review-mcp/score.svg" alt="Sprint Review MCP on mcprush" height="20"></a>
+  <a href="https://m8ven.ai/mcp/guuskeunen-sprint-review-hchjcp?s=readme"><img src="https://m8ven.ai/badge/mcp/guuskeunen-sprint-review-hchjcp?v=fefaeb1550bf13e1dd22cdc3b9483ab5" alt="M8ven Score" height="20"></a>
   <a href="https://github.com/guuskeunen/sprint-review/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-b8914a?labelColor=16161b" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/node-%E2%89%A522-b8914a?labelColor=16161b" alt="Node 22 or newer">
 </p>
@@ -43,15 +45,30 @@ npx @guuskeunen/sprint-review
 
 That's all you need to start: no config, no account, nothing to host. You get a single HTML deck that opens anywhere.
 
-## Why it's different
+## Why not just ask Claude?
 
-Most AI summary tools hand your history to a model and hope for the best. sprint-review treats the model as a writer, not a source of truth:
+Honestly: for the words alone, you can. Give Claude your git log and pull requests (or connect it to GitHub) and it writes a sprint summary about as well as sprint-review does, sometimes a little better. We measured it, and the [benchmark](https://github.com/guuskeunen/sprint-review/blob/main/docs/benchmark.md) has every result, the losses included.
 
-- **Every point has to name a real commit.** A point that points nowhere is dropped. That's how invented features stay off the slides.
+What a chat can't do is everything around the words, every sprint, without someone doing it by hand:
+
+- **It photographs your new features itself.** For each theme, sprint-review writes a Playwright script against your app's test setup, runs it on made-up data and puts the close-up on the slide. A script that fails is fixed once, with the error and the page it saw. Nothing to maintain per sprint: the scripts are thrown away, and the ones that worked teach the next ones. A chat can't open your app. ([How](https://github.com/guuskeunen/sprint-review/blob/main/docs/screenshots.md#option-5-close-ups-written-at-review-time-generate))
+- **It refuses the wrong picture.** A model looks at every picture with its slide's text, and one that doesn't show the change comes off the slide, with the reason in `checks.md`. In a chat, a pasted screenshot ends up on whatever slide it lands on.
+- **Before and after, found for you.** It compares your screens across the sprint, skips the ones where only the data changed, and frames what did change.
+- **Every line has a receipt.** Each point is tied to the commits it came from and checked in code: a line that points nowhere is dropped, business results nobody measured ("churn halved") never reach a slide, and a commit that asks the writer to say something is ignored. A second reader sees only the slides and flags what your audience wouldn't follow; those lines are rewritten and checked again. `checks.md` shows what was corrected and why. A chat answer cites nothing, so you can't tell what it made up.
+- **It runs where your code runs.** Every release can get its review from CI, attached to the release with the check log in the job summary, or every sprint from the GitHub Action, n8n or the web service. Nobody pastes anything. A chat takes 6 to 8 steps each time: collect the log, the pull requests and the screenshots, paste, ask, copy into slides, fix the layout.
+- **Slides people can read, in your brand.** Color, logo and fonts from your website or your PowerPoint, lines that fit, nothing under 24 pixels on a big screen, one message per slide. In our runs, decks made in a chat had text too small on 9 to 12 of 12 slides; sprint-review's on none.
+- **More than a deck.** PowerPoint, speaker notes, a presenter view, a Markdown summary, a page for each audience ("What changes for you"), what last sprint promised and whether it happened.
+- **What it costs.** The words alone: about $0.11 to $0.18 and under a minute a run, against $0.14 to $0.23 and up to two minutes in a chat, measured on the same repositories. With close-ups of the new features, on a real product with six themes: about $0.75 and four and a half minutes. Any model you like, including one on your own machine.
+
+It's not either-or: sprint-review runs inside Claude Code, Cursor and any MCP client. Claude writes; sprint-review does the fact-checking, the pictures, the design and the schedule.
+
+## How it stays honest
+
+sprint-review treats the model as a writer, not a source of truth:
+
 - **Code does everything that can be checked.** Word limits, no ticket numbers or hashes, no exclamation marks, the numbers, the pictures, the page itself. The model never writes HTML or counts anything.
-- **A second AI reads it like your audience would.** It sees only the slide text and flags whatever someone outside the team wouldn't understand. Those lines are rewritten once, and the rewrite has to pass every check again.
 - **Tooling never becomes a theme.** CI, test and dependency changes go under the hood automatically.
-- **Real screenshots, no customer data.** It reuses the pictures your visual tests already take (or photographs your staging pages, with private bits masked), finds the screens that actually changed, and crops to the change.
+- **No customer data.** Pictures come from your visual tests, your staging pages with private parts masked, or scripts on your test data.
 - **Nothing is published on its own.** You get a draft, the check log and an editable `review.json`.
 
 ## What you get
@@ -62,9 +79,9 @@ Most AI summary tools hand your history to a model and hope for the best. sprint
 | `review.json` | Everything on the slides. Edit it, then `sprint-review render` rebuilds the deck. |
 | `review.md` | A Markdown summary for a pull request, Slack or an email. |
 | `checks.md` | What the checks corrected, moved or dropped, and what the second reader flagged. |
-| `deck.pptx` | Optional (`--pptx`): the same deck as an editable PowerPoint, with speaker notes. |
+| `deck.pptx` | When `pptxgenjs` is installed: the same deck as an editable PowerPoint, with speaker notes. |
 
-The deck tells the sprint as a story: a cover with your logo and color, the sprint in one sentence, one slide per big theme whose title says what users can do now (with a screenshot when one fits), the smaller themes as cards, before and after slides, what else shipped, the roadmap, usage numbers, and questions for your audience. It follows presentation research: four text sizes, nothing under 24 px, one message per slide. See [how the deck is designed](https://github.com/guuskeunen/sprint-review/blob/main/docs/design.md).
+The deck tells the sprint as a story: a cover with your logo and color (and the screenshot, product logo or plain background you pick), the sprint in one sentence, how far what the last review called next has come, one slide per big theme whose title says what users can do now (with a screenshot when one fits), the smaller themes as cards, before and after slides, what changes for each group of your audience, what else shipped, the roadmap, usage numbers, and questions for your audience. It follows presentation research: four text sizes, nothing under 24 px, one message per slide. See [how the deck is designed](https://github.com/guuskeunen/sprint-review/blob/main/docs/design.md).
 
 ## Real decks from real repositories
 
@@ -106,9 +123,9 @@ sprint-review --from v1.4.0 --to v1.5.0              # between two tags
 sprint-review edit sprint-reviews/2026-11-16/review.json   # editor beside the live deck
 sprint-review render sprint-reviews/2026-11-16/review.json # rebuild after a hand edit
 sprint-review --pptx --slack                          # also PowerPoint, and post to Slack
-sprint-review --no-edit                               # don't open the editor afterwards
+sprint-review --no-edit                               # don't open the deck and editor afterwards
 sprint-review capture                                 # photograph your staging pages
-sprint-review doctor                                  # check the setup
+sprint-review doctor --live                           # check the setup, and try the model once
 ```
 
 → **[Getting started guide](https://github.com/guuskeunen/sprint-review/blob/main/docs/getting-started.md)**
@@ -150,6 +167,19 @@ The review also lands in the job summary. Want a pull request to review and a sh
 
 The Claude Code plugin brings the skill and the MCP server. Other clients: `npx -y @guuskeunen/sprint-review mcp`. Then ask *"make our sprint review for the last two weeks"*. → **[Integrations](https://github.com/guuskeunen/sprint-review/blob/main/docs/integrations.md)**: MCP, OpenAI, Slack, pull requests, GitLab
 
+## Call it from n8n, Make, Zapier or any HTTP tool
+
+```bash
+docker build -t sprint-review https://github.com/guuskeunen/sprint-review.git
+docker run -p 8080:8080 -e SPRINT_REVIEW_TOKEN=... -e GEMINI_API_KEY=... sprint-review serve
+curl -X POST localhost:8080/reviews -H "Authorization: Bearer $SPRINT_REVIEW_TOKEN" \
+  -d '{"repo":"https://github.com/acme/shop","since":"2026-11-17","until":"2026-11-28"}'
+```
+
+The answer is the review as JSON, with links to the deck, the summary and the PowerPoint. An n8n workflow that posts the review to Slack every other Friday is in [`examples/`](examples/n8n-sprint-review.json). → **[Running it as a web service](https://github.com/guuskeunen/sprint-review/blob/main/docs/server.md)**
+
+Building in n8n instead of code? With your workflows in git, the review can be about them: each commit gets a line on which nodes were added, changed or connected, even when its message is just "Updated 3 workflows". → **[A sprint review of your n8n workflows](https://github.com/guuskeunen/sprint-review/blob/main/docs/guides/n8n-workflows.md)**
+
 ## Configuration at a glance
 
 ```yaml
@@ -174,29 +204,32 @@ screenshots:
 
 - [Getting started](https://github.com/guuskeunen/sprint-review/blob/main/docs/getting-started.md): from zero to your first deck in five minutes
 - [Configuration](https://github.com/guuskeunen/sprint-review/blob/main/docs/configuration.md): every option, with defaults
-- [Screenshots](https://github.com/guuskeunen/sprint-review/blob/main/docs/screenshots.md): before and after slides from your visual tests, a folder, or captured from URLs
+- [Screenshots](https://github.com/guuskeunen/sprint-review/blob/main/docs/screenshots.md): before and after slides from your visual tests, a folder, or captured from URLs, and close-ups of new features written at review time
 - [GitHub Action](https://github.com/guuskeunen/sprint-review/blob/main/docs/github-action.md): scheduled reviews, pull requests, GitHub Pages, Slack, GitLab
 - [Editing and presenting](https://github.com/guuskeunen/sprint-review/blob/main/docs/editing.md): the editor, presenting, PDF and PowerPoint
 - [Integrations](https://github.com/guuskeunen/sprint-review/blob/main/docs/integrations.md): MCP server, Claude Code skill, Slack, pull request context
+- [Web service](https://github.com/guuskeunen/sprint-review/blob/main/docs/server.md): `serve` and Docker, for n8n, Make, Zapier and other HTTP tools
 - [Models and providers](https://github.com/guuskeunen/sprint-review/blob/main/docs/models.md): Claude, Bedrock, Azure, OpenAI, OpenRouter, Gemini, Mistral, Ollama, LM Studio
 - [Security and privacy](https://github.com/guuskeunen/sprint-review/blob/main/docs/security.md): what it reads, what it sends where, what it never does
 - [Quality benchmark](https://github.com/guuskeunen/sprint-review/blob/main/docs/benchmark.md): how every prompt and model change is measured
 - [How it works](https://github.com/guuskeunen/sprint-review/blob/main/docs/how-it-works.md): the pipeline and every check
 - [Using it as a library](https://github.com/guuskeunen/sprint-review/blob/main/docs/library.md): the Node API
 - [Troubleshooting](https://github.com/guuskeunen/sprint-review/blob/main/docs/troubleshooting.md) and [FAQ](https://github.com/guuskeunen/sprint-review/blob/main/docs/faq.md)
-- Guides: [How to run a sprint review](https://github.com/guuskeunen/sprint-review/blob/main/docs/guides/how-to-run-a-sprint-review.md) · [Sprint review template](https://github.com/guuskeunen/sprint-review/blob/main/docs/guides/sprint-review-template.md)
+- Guides: [How to run a sprint review](https://github.com/guuskeunen/sprint-review/blob/main/docs/guides/how-to-run-a-sprint-review.md) · [Sprint review template](https://github.com/guuskeunen/sprint-review/blob/main/docs/guides/sprint-review-template.md) · [n8n workflows](https://github.com/guuskeunen/sprint-review/blob/main/docs/guides/n8n-workflows.md)
 
 ## Privacy and cost
 
-- **What leaves your machine:** commit subjects, bodies and file names of the sprint, pull request titles and descriptions when a GitHub token is set, plus your product description, sent to the AI provider you choose with your own key. **Never source code, never screenshots.** No sprint-review server, no telemetry. With a local model (Ollama, LM Studio) nothing leaves your network at all. → **[Security and privacy](https://github.com/guuskeunen/sprint-review/blob/main/docs/security.md)**
+- **What leaves your machine:** commit subjects, bodies and file names of the sprint, pull request and issue titles and descriptions when a GitHub token is set (Linear and Jira when you turn them on), plus your product description, sent to the AI provider you choose with your own key. **Never source code, never screenshots.** No sprint-review server, no telemetry. With a local model (Ollama, LM Studio) nothing leaves your network at all. → **[Security and privacy](https://github.com/guuskeunen/sprint-review/blob/main/docs/security.md)**
 - **What it costs:** two or three API calls per review, billed to your own account: a few cents with Gemini Flash, more with Claude Opus. `--dry-run` estimates the cost before you spend anything, every run prints what it cost, and `sprint-reviews/costs.csv` keeps the total. Pick a smaller model in the config if you want it cheaper.
 
 ## Roadmap
 
 - [x] CLI, GitHub Action, deck, Markdown summary, check log
 - [x] Before and after screenshots from git, a folder, or captured from URLs
+- [x] Close-ups of new features: a Playwright script per theme, written and run at review time, checked against the slide
 - [x] Slide labels in English, Dutch, German, French and Spanish, any language for the content
 - [x] Pull request descriptions as extra context
+- [x] Issues from GitHub, Linear and Jira as the why behind the work
 - [x] One automatic revision pass for lines the second reader flags
 - [x] Brand from an existing deck: color, fonts and logo from a `.pptx`
 - [x] PowerPoint export with speaker notes
@@ -205,7 +238,26 @@ screenshots:
 - [x] More models: Bedrock, Azure, OpenAI, OpenRouter, Gemini, Mistral, Ollama, LM Studio
 - [x] MCP server, Claude Code skill and plugin
 - [x] A quality benchmark for every prompt and model change
-- [ ] Linked issues (GitHub, Jira, Linear) as extra context
+- [x] Linked issues (GitHub, Jira, Linear) as extra context
+- [x] A web service and Docker image, for n8n, Make, Zapier and other HTTP tools
+- [x] Pick the cover picture (a screen, your product's logo, or none) and put an icon above a point
+- [x] Before-and-after frames on the change the slide is about; pictures that show nothing new are left out
+- [ ] A published Docker image (GitHub Container Registry), built with every release
+- [ ] Try it on any public repository in one command: `npx @guuskeunen/sprint-review https://github.com/owner/name`
+- [ ] A hosted demo page: paste a GitHub URL, get a deck
+- [ ] GitLab and Azure DevOps without a clone, with their merge requests and issues as context
+- [ ] A one-page data statement for security reviews: what is read, what is sent where, what never leaves
+- [ ] A Slack app: make and post the review from a channel
+- [ ] The n8n workflow in n8n's template library (examples/n8n-sprint-review.json, with its setup notes)
+- [ ] An n8n community node: "Create sprint review", with the deck as a file for the next node
+- [ ] A Make app and a Zapier app, so sprint-review is a step to pick instead of an HTTP request
+- [ ] The tracker's sprint as the range: a Jira sprint or Linear cycle instead of dates
+- [ ] More places to deliver: Microsoft Teams, email, Confluence, Notion, GitHub Pages, Google Slides
+- [ ] A scheduled GitHub Action template that builds, publishes and posts the review on the sprint's last day
+- [ ] Presenter support: a timer, a target length per slide and a practice script
+- [ ] Harder benchmark cases against asking a model directly: long noisy sprints, the why only in pull requests and issues, invented numbers
+- [ ] Cover everything that shipped: a compact "also shipped" list beside the themes, so nothing a stakeholder looks for is left out, and name what a thing is the first time it comes up
+- [ ] Receipts in the deck: click a point to see the commits, pull requests and issues behind it, in the deck and the editor
 - [ ] Export into your own PowerPoint layouts, not just its look
 - [ ] More slide languages built in
 

@@ -8,16 +8,52 @@ export class GitError extends Error {}
  * such as tags, where the review covers what `to` has and `from` does not.
  */
 export type Range =
-  | { kind: 'dates'; from: string; until: string }
+  /** The days from and until, counted on a branch or commit (at), HEAD when it is not set. */
+  | { kind: 'dates'; from: string; until: string; at?: string }
   | { kind: 'refs'; from: string; to: string };
 
 const MAX_BODY = 600;
 
-export class History {
+type Awaitable<T> = T | Promise<T>;
+
+/**
+ * What a review reads from a repository: a local checkout (History) or a repository on GitHub read
+ * through its API (GitHubHistory). Callers await every answer, so either kind works.
+ */
+export interface RepoHistory {
+  /** True when the repository is read through the GitHub API: there is no checkout to run git in. */
+  readonly remote: boolean;
+  /** The folder or owner/name, for messages. */
+  readonly label: string;
+  assertUsable(range?: Range): Awaitable<void>;
+  commits(range: Range, productPaths: string[], ignore: string[], max: number, nonProductTypes?: string[]): Awaitable<Commit[]>;
+  ends(range: Range): Awaitable<{ start: string | null; end: string | null }>;
+  changedPaths(range: Range, dir: string): Awaitable<string[]>;
+  oldestInRange(range: Range, path: string): Awaitable<Buffer | null>;
+  listFiles(revision: string, dir: string): Awaitable<string[]>;
+  show(revision: string, path: string): Awaitable<Buffer | null>;
+  /** A file as it was just before a commit (in its first parent), null when it did not exist then. */
+  before(revision: string, path: string): Awaitable<Buffer | null>;
+  milestones(end: string | null, file: string | null): Awaitable<Milestone[]>;
+  requests(end: string | null, file: string | null): Awaitable<string[]>;
+  /** The day of a commit (its committer date), '' when unknown. */
+  dayOf(revision: string): Awaitable<string>;
+  /** The full hash of a commit's short hash, or the short hash when it can't be found. */
+  fullHash(hash: string): Awaitable<string>;
+  /** owner/name on GitHub, when the repository is there. */
+  githubName(): string | null;
+}
+
+export class History implements RepoHistory {
+  readonly remote = false;
   private readonly repo: string;
 
   constructor(repo: string) {
     this.repo = repo;
+  }
+
+  get label(): string {
+    return this.repo;
   }
 
   git(args: string[], allowFail = false): string {
@@ -44,6 +80,7 @@ export class History {
    * (a shallow clone) after the range starts. A shallow clone that reaches back far enough is fine.
    */
   assertUsable(range?: Range): void {
+    if (/^(https?:\/\/)?(www\.)?github\.com\//i.test(this.repo)) throw new GitError(`${this.repo} is a GitHub URL, not a folder: read it with openHistory or GitHubHistory.`);
     try {
       this.git(['rev-parse', '--git-dir']);
       if (!this.git(['rev-parse', '--verify', '--quiet', 'HEAD'], true).trim()) throw new GitError(`${this.repo} has no commits yet: there is nothing to review.`);
@@ -67,7 +104,7 @@ export class History {
 
   /** The commits of the range, newest first, without merges. */
   commits(range: Range, productPaths: string[], ignore: string[], max: number, nonProductTypes: string[] = NON_PRODUCT_TYPES): Commit[] {
-    if (range.kind === 'refs') for (const ref of [range.from, range.to]) if (!this.resolve(ref)) throw new GitError(`No tag, branch or commit called "${ref}" in ${this.repo}.`);
+    for (const ref of range.kind === 'refs' ? [range.from, range.to] : range.at ? [range.at] : []) if (!this.resolve(ref)) throw new GitError(`No tag, branch or commit called "${ref}" in ${this.repo}.`);
     const args = ['log', '--no-merges', '--date=short', `--max-count=${max}`, '--name-only', '--format=%x1d%h%x1f%ad%x1f%s%x1f%b%x1e'];
     args.push(...rangeArgs(range));
     const patterns = ignore.map((p) => new RegExp(p, 'i'));
@@ -76,17 +113,10 @@ export class History {
     for (const record of this.git(args).split('\x1d')) {
       const [meta = '', names = ''] = record.split('\x1e');
       const parts = meta.trim().split('\x1f');
-      const subject = (parts[2] ?? '').trim();
-      if (parts.length < 3 || subject === '' || patterns.some((p) => p.test(subject))) continue;
+      if (parts.length < 3) continue;
       const files = names.split('\n').map((n) => n.trim()).filter(Boolean);
-      commits.push({
-        hash: parts[0]!,
-        date: parts[1]!,
-        subject,
-        body: clip(withoutTrailers(parts[3] ?? '')),
-        files,
-        product: touchesProduct(files, productPaths) && !nonProductTypes.includes(commitType(subject) ?? ''),
-      });
+      const commit = commitOf({ hash: parts[0]!, date: parts[1]!, subject: parts[2] ?? '', body: parts[3] ?? '', files }, patterns, productPaths, nonProductTypes);
+      if (commit) commits.push(commit);
     }
     return commits;
   }
@@ -94,7 +124,7 @@ export class History {
   /** The commit at the start and at the end of the range: the before and after of the screenshots. */
   ends(range: Range): { start: string | null; end: string | null } {
     if (range.kind === 'refs') return { start: this.resolve(range.from), end: this.resolve(range.to) };
-    return { start: this.revisionAt(`${range.from} 00:00:00`), end: this.revisionAt(`${range.until} 23:59:59`) };
+    return { start: this.revisionAt(`${range.from} 00:00:00`, range.at), end: this.revisionAt(`${range.until} 23:59:59`, range.at) };
   }
 
   /** The files that changed in the range under a folder. */
@@ -114,6 +144,30 @@ export class History {
     return first ? this.show(first, path) : null;
   }
 
+  /** How many commits of a date range `ref` holds that the range's own branch lacks; null when `ref` doesn't exist. */
+  missingFrom(range: Range, ref: string): number | null {
+    if (range.kind !== 'dates' || !this.resolve(ref)) return null;
+    const args = ['rev-list', '--count', '--no-merges', `--since=${range.from} 00:00:00`, `--until=${range.until} 23:59:59`, '--end-of-options', safeRef(ref), `^${safeRef(range.at ?? 'HEAD')}`];
+    return Number(this.git(args, true).trim()) || 0;
+  }
+
+  /** How many commits of a date range a ref holds. */
+  countIn(range: Range, ref: string): number {
+    if (range.kind !== 'dates' || !this.resolve(ref)) return 0;
+    return Number(this.git(['rev-list', '--count', '--no-merges', `--since=${range.from} 00:00:00`, `--until=${range.until} 23:59:59`, '--end-of-options', safeRef(ref)], true).trim()) || 0;
+  }
+
+  /** The branch a remote's HEAD points at (origin/main), null when there is no remote. */
+  remoteDefault(remote = 'origin'): string | null {
+    const ref = this.git(['symbolic-ref', '--quiet', '--short', `refs/remotes/${remote}/HEAD`], true).trim();
+    return ref || null;
+  }
+
+  /** A ref when it exists, else null. */
+  exists(ref: string): boolean {
+    return this.resolve(ref) !== null;
+  }
+
   listFiles(revision: string, dir: string): string[] {
     return this.git(['ls-tree', '-r', '--full-tree', '--name-only', revision, `${dir}/`], true).split('\n').map((l) => l.trim()).filter(Boolean);
   }
@@ -121,6 +175,10 @@ export class History {
   /** A file as it was at a revision, null when it did not exist then. */
   show(revision: string, path: string): Buffer | null {
     return this.gitBytes(['show', `${revision}:${path}`]);
+  }
+
+  before(revision: string, path: string): Buffer | null {
+    return this.gitBytes(['show', `${revision}^:${path}`]);
   }
 
   /** The milestones of a roadmap file at the end of the range: every `- [x] text` and `- [ ] text`. */
@@ -134,17 +192,24 @@ export class History {
   /** The requests in the feedback file at the end of the range: every list item, without checkboxes. */
   requests(end: string | null, file: string | null): string[] {
     if (!end || !file) return [];
-    const text = this.show(end, file)?.toString('utf8') ?? '';
-    return text
-      .split(/\r?\n/)
-      .map((l) => /^\s*[-*]\s+(?:\[[ xX]\]\s+)?(.+?)\s*$/.exec(l)?.[1])
-      .filter((x): x is string => !!x)
-      .slice(0, 40)
-      .map((x) => x.slice(0, 200));
+    return parseRequests(this.show(end, file)?.toString('utf8') ?? '');
   }
 
-  private revisionAt(moment: string): string | null {
-    const hash = this.git(['rev-list', '-1', `--before=${moment}`, 'HEAD'], true).trim();
+  dayOf(revision: string): string {
+    return this.git(['show', '-s', '--format=%cs', revision], true).trim();
+  }
+
+  fullHash(hash: string): string {
+    return this.resolve(hash) ?? hash;
+  }
+
+  /** owner/name from the origin remote, when it points at github.com. */
+  githubName(): string | null {
+    return githubNameOf(this.git(['remote', 'get-url', 'origin'], true).trim());
+  }
+
+  private revisionAt(moment: string, at = 'HEAD'): string | null {
+    const hash = this.git(['rev-list', '-1', `--before=${moment}`, '--end-of-options', safeRef(at)], true).trim();
     return hash === '' ? null : hash;
   }
 
@@ -160,7 +225,7 @@ export class History {
  * option (--output=<file> writes anywhere). --end-of-options guards the rest.
  */
 function rangeArgs(range: Range): string[] {
-  if (range.kind === 'dates') return [`--since=${range.from} 00:00:00`, `--until=${range.until} 23:59:59`];
+  if (range.kind === 'dates') return [`--since=${range.from} 00:00:00`, `--until=${range.until} 23:59:59`, ...(range.at ? ['--end-of-options', safeRef(range.at)] : [])];
   return ['--end-of-options', `${safeRef(range.from)}..${safeRef(range.to)}`];
 }
 
@@ -190,6 +255,36 @@ export function withoutTrailers(body: string): string {
     .filter((line) => !/^\s*[\w-]+-by:/i.test(line) && !line.includes('Generated with') && !/^\s*[\w-]+-Session:/i.test(line))
     .join('\n')
     .trim();
+}
+
+/** A commit as every reader gives it, or null when its subject is empty or matches an ignore pattern. */
+export function commitOf(raw: { hash: string; date: string; subject: string; body: string; files: string[] }, ignore: RegExp[], productPaths: string[], nonProductTypes: string[]): Commit | null {
+  const subject = raw.subject.trim();
+  if (subject === '' || ignore.some((p) => p.test(subject))) return null;
+  return {
+    hash: raw.hash,
+    date: raw.date,
+    subject,
+    body: clip(withoutTrailers(raw.body)),
+    files: raw.files,
+    product: touchesProduct(raw.files, productPaths) && !nonProductTypes.includes(commitType(subject) ?? ''),
+  };
+}
+
+/** owner/name from a GitHub remote URL (https or ssh), or null. */
+export function githubNameOf(url: string): string | null {
+  const m = url.match(/github\.com[:/]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/);
+  return m ? `${m[1]}/${m[2]}` : null;
+}
+
+/** The requests in a feedback file: every list item, without checkboxes. */
+export function parseRequests(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .map((l) => /^\s*[-*]\s+(?:\[[ xX]\]\s+)?(.+?)\s*$/.exec(l)?.[1])
+    .filter((x): x is string => !!x)
+    .slice(0, 40)
+    .map((x) => x.slice(0, 200));
 }
 
 function clip(text: string): string {
@@ -231,6 +326,15 @@ export function parseRoadmap(text: string): Milestone[] {
     }
   }
   return out;
+}
+
+/**
+ * A moment's day (default now) as YYYY-MM-DD in local time, the clock git's --since and --until
+ * count in. The UTC day is a day off in the evening in the Americas and the morning in Asia.
+ */
+export function localDay(now = new Date()): string {
+  const two = (n: number) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
 }
 
 /** A week before a day, so a shallow fetch also has the commit the sprint starts from. */

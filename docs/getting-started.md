@@ -55,7 +55,9 @@ The deck gets much better once the AI knows what the product is and who's watchi
 npx @guuskeunen/sprint-review init
 ```
 
-Then fill in the top of `sprint-review.config.yml`:
+It asks for the product's name, what it is, your website, who watches, and whether the AI may look at your screenshots (yes by default; it checks that each slide gets a picture that shows its change, and sends the screenshots to your model provider). It reads the website right away and shows what the deck takes from it: the logo, brand color and fonts. Without a terminal (in CI, or from a script), it takes `--website`, `--description` and `--preset` instead, and guesses the website from `homepage` in `package.json`.
+
+The answers go into `sprint-review.config.yml`, which looks like this:
 
 ```yaml
 product:
@@ -67,8 +69,7 @@ language: English
 sprint:
   days: 14
 brand:
-  color: "#ea580c"
-  logo: ./docs/logo.png
+  from: https://www.northsidecycles.example   # logo, color and fonts from the website
 productPaths:
   - src/
 ```
@@ -81,6 +82,7 @@ The fields that matter most:
 | `audience` | `business` (default), `executives`, `customers` or `team`, or describe your audience in a sentence. |
 | `productPaths` | Folders with product code. Commits that only touch other files (tests, CI, docs) can never become a theme. |
 | `sprint.days` | How far back a review looks. Default 14. |
+| `brand.from` | Your website: the deck gets its logo, color and fonts. Without a brand the deck has the default look, and the run and `doctor` say so. |
 
 `init --preset executives` (or `customers`, `team`) starts from another audience.
 
@@ -89,17 +91,21 @@ Every option is in the [configuration reference](configuration.md).
 ## 3. Check your setup
 
 ```bash
-npx @guuskeunen/sprint-review doctor
+npx @guuskeunen/sprint-review doctor --live
 ```
 
 ```
 ✓ Config read from .
 ✓ Git history readable in .
 ✓ ANTHROPIC_API_KEY is set
+✓ Anthropic accepts the key and knows claude-opus-5-5
+✓ Live check: claude-opus-5-5 answers through the tool (1.2 s, cost <$0.01)
 ✓ Node 22.11.0
 
 All set. Run sprint-review generate.
 ```
+
+`--live` makes one tiny model call (two with screenshots and `screenshots.check`), a fraction of a cent, so a wrong model id or key shows now and not halfway through a run. Run it once after `init` and after you change the model; plain `doctor` makes no model call.
 
 ## 4. Review the draft
 
@@ -132,6 +138,7 @@ sprint-review --since 2026-11-03 --until 2026-11-16   # two dates, both included
 sprint-review --until 2026-11-16                      # the sprint (sprint.days) ending that day
 sprint-review --from v1.4.0                           # since a tag, up to HEAD
 sprint-review --from v1.4.0 --to v1.5.0               # between two tags or commits
+sprint-review --since 2026-11-18 --to origin/develop   # the days, read on another branch
 ```
 
 ## Installing it for good

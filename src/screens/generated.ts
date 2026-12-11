@@ -1,0 +1,341 @@
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, extname, join, relative, resolve, sep } from 'node:path';
+import type { Config } from '../config.ts';
+import type { Check, Commit, WrittenTheme } from '../types.ts';
+import type { ModelClient } from '../ai/model.ts';
+import { checkPicks, type Looking } from '../ai/pictures.ts';
+import { writeScript, type SourceFile } from '../ai/scripts.ts';
+import { localDay } from '../git/history.ts';
+import { runCommand, type CommandResult } from './local.ts';
+import { parseFile } from './screenshots.ts';
+import type { GeneratedShots } from './settings.ts';
+
+/**
+ * screenshots.generate: a close-up for each theme without a picture, written at review time. The
+ * model writes a script per theme, the project's command runs them all at once, the model checks
+ * each picture against its slide, and a script that gave no good picture is written once more.
+ * Kept pictures go into the day's folder of the storage; the scripts are deleted afterwards.
+ */
+
+export interface GeneratedPicture {
+  /** The screen key, and the picture's file name: `margin-calculator-desktop.png`. */
+  key: string;
+  /** The theme's title, so the config needs no name per close-up. */
+  name: string;
+  /** What the picture shows, from the theme: the deck's alt text. */
+  about: string;
+  png: Buffer;
+}
+
+export interface GeneratedCloseUps {
+  /** By the index of the theme. */
+  pictures: Map<number, GeneratedPicture>;
+  checks: Check[];
+}
+
+export interface GenerateOptions {
+  /** How many themes without a picture may get a close-up: the slides that can still show one. */
+  max: number;
+  /** Themes whose picture is a whole page (generate.replace): a close-up that fits takes its place, without using a slot. */
+  replace?: number[];
+  look?: Looking;
+  onStep?: (m: string) => void;
+  /** Tests pass a fake that writes pictures. */
+  run?: (command: string, cwd: string) => Promise<CommandResult>;
+  day?: string;
+}
+
+/** Files that show a screen: components, views, routes, and the types they use. */
+const FRONTEND = /\.(tsx?|jsx?|mjs|vue|svelte|astro|html)$/i;
+/** Tests, stories and declarations show no screen. */
+const NOT_SCREEN = /(\.(test|spec|stories)\.[a-z]+$|(^|\/)(e2e|__tests__|__mocks__)\/|\.d\.ts$)/i;
+/** Scripts kept as examples, the newest; and how many a new script gets. */
+const EXAMPLES = 20;
+const EXAMPLES_SHOWN = 2;
+const FILE_CHARS = 12_000;
+const SOURCE_CHARS = 48_000;
+const MAX_FILES = 12;
+
+/** Writes, runs and checks a close-up script for each theme without a picture, at most `max`. */
+export async function generatedCloseUps(model: ModelClient, config: Config, g: GeneratedShots, themes: WrittenTheme[], commits: Commit[], options: GenerateOptions): Promise<GeneratedCloseUps> {
+  const step = options.onStep ?? (() => {});
+  const run = options.run ?? runCommand;
+  const root = config.root;
+  const pictures = new Map<number, GeneratedPicture>();
+  const checks: Check[] = [];
+  const replacing = new Set(options.replace ?? []);
+  const wanted = [...themes.flatMap((t, i) => (t.screen ? [] : [i])).slice(0, Math.max(0, options.max)), ...[...replacing].filter((i) => themes[i]?.screen)].sort((a, b) => a - b);
+  if (!wanted.length) return { pictures, checks };
+
+  const kitFile = resolve(root, g.kit);
+  if (!existsSync(kitFile)) return { pictures, checks: [{ kind: 'warning', text: 'Close-ups not written', reason: `screenshots.generate.kit (${g.kit}) does not exist: no script was written. See docs/screenshots.md.` }] };
+  const scriptsDir = resolve(root, g.scripts);
+  const kit = { path: g.kit, text: readFileSync(kitFile, 'utf8'), importPath: importPath(scriptsDir, kitFile) };
+  const byHash = new Map(commits.map((c) => [c.hash, c]));
+  const keys = keysFor(wanted.map((i) => themes[i]!.title));
+  const written = new Set<string>();
+  const write = (key: string, script: string) => {
+    mkdirSync(scriptsDir, { recursive: true });
+    const file = join(scriptsDir, `${key}.spec.ts`);
+    writeFileSync(file, script);
+    written.add(file);
+  };
+  const removeScripts = () => {
+    for (const file of written) rmSync(file, { force: true });
+    written.clear();
+  };
+
+  // Each theme's state: its script, its picture, the picture the model turned down, and why it has no good picture yet.
+  const examplesDir = resolve(root, g.dir, 'scripts');
+  const known = readExamples(examplesDir);
+  const tries = wanted.map((index, n) => ({ index, key: keys[n]!, theme: themes[index]!, files: sourceFiles(root, themes[index]!, byHash, [kitFile, scriptsDir]), script: null as string | null, why: '', picture: null as Buffer | null, rejected: null as Buffer | null, retried: false }));
+
+  try {
+    step(`Writing ${tries.length} close-up script${tries.length === 1 ? '' : 's'}`);
+    await Promise.all(
+      tries.map(async (t) => {
+        try {
+          t.script = await writeScript(model, config, { theme: t.theme, key: t.key, kit, files: t.files, examples: closestExamples(examplesDir, known, t.key, t.files.map((f) => f.path)) });
+          if (!t.script) t.why = 'the model wrote no script that uses its screen key';
+        } catch (e) {
+          t.why = `the model wrote no script (${(e as Error).message.slice(0, 120)})`;
+        }
+      }),
+    );
+    let round = tries.filter((t) => t.script);
+    for (const t of round) write(t.key, t.script!);
+    let output = round.length ? await take(round) : '';
+
+    // Once more for a script that failed or took the wrong picture; not for one the model never wrote.
+    const again = tries.filter((t) => t.script && !t.picture);
+    if (again.length) {
+      removeScripts();
+      step(`Writing ${again.length} close-up script${again.length === 1 ? '' : 's'} again`);
+      await Promise.all(
+        again.map(async (t) => {
+          try {
+            const page = errorContext(output, t.key, [root, ...dirsUp(resolve(root, g.output), root)]);
+            const fixed = await writeScript(model, config, { theme: t.theme, key: t.key, kit, files: t.files, examples: closestExamples(examplesDir, known, t.key, t.files.map((f) => f.path)), retry: { script: t.script!, output: outputAbout(output, t.key), picture: t.rejected, why: t.why, page } });
+            t.retried = true;
+            if (fixed) t.script = fixed;
+            else t.why = 'the model wrote no script that uses its screen key';
+          } catch (e) {
+            t.why = `the model wrote no second script (${(e as Error).message.slice(0, 120)})`;
+          }
+        }),
+      );
+      round = again.filter((t) => t.retried && t.script);
+      for (const t of round) write(t.key, t.script!);
+      if (round.length) output = await take(round);
+    }
+  } finally {
+    removeScripts();
+  }
+
+  const folder = resolve(root, g.dir, options.day ?? localDay());
+  for (const t of tries) {
+    const title = `Close-up of ${t.theme.title}`;
+    if (!t.picture) {
+      const keeps = replacing.has(t.index) ? `The slide keeps the whole page ${t.theme.screen}.` : 'The slide shows its icon instead.';
+      checks.push({ kind: 'dropped', text: title, reason: `No close-up: ${t.why.replace(/[.\s]+$/, '')}. ${keeps}` });
+      continue;
+    }
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, `${t.key}-desktop.png`), t.picture);
+    pictures.set(t.index, { key: t.key, name: t.theme.title, about: t.theme.effect ?? t.theme.title, png: t.picture });
+    const instead = replacing.has(t.index) ? `, and the slide shows it instead of the whole page ${t.theme.screen}` : '';
+    checks.push({ kind: 'corrected', text: title, reason: `A script written for this review took it${t.retried ? ' on the second try' : ''} (${t.key}-desktop.png)${instead}. The script was deleted afterwards.` });
+  }
+  // A script whose picture made it onto a slide shows the next ones how to get around this app.
+  keepExamples(examplesDir, tries.filter((t) => t.picture && t.script).map((t) => ({ key: t.key, files: t.files.map((f) => f.path), script: t.script! })), options.day ?? localDay());
+  return { pictures, checks };
+
+  /** Runs the command once for the scripts of a round, and keeps each picture the model says fits its slide. */
+  async function take(round: (typeof tries)[number][]): Promise<string> {
+    step(`Running ${g.command}`);
+    const started = Date.now() - 1000;
+    const ran = await run(g.command, root);
+    const fresh = freshPictures(resolve(root, g.output), started);
+    for (const t of round) {
+      t.picture = null;
+      t.rejected = null;
+      const png = fresh.get(t.key) ?? null;
+      if (!png) t.why = ran.ok ? 'the script took no picture' : `the script failed: ${scriptError(ran.output, t.key) ?? ran.error}`;
+      else t.picture = png;
+    }
+    const taken = round.filter((t) => t.picture);
+    if (taken.length && config.screenshots.source !== 'none' && config.screenshots.check) {
+      const checked = await checkPicks(model, config, taken.map((t) => ({ ...t.theme, screen: t.key })), (key) => {
+        const t = taken.find((x) => x.key === key);
+        return t?.picture ? { name: t.theme.title, png: t.picture } : null;
+      }, options.look);
+      // A picture the model could not look at stays, as on any slide; its warning goes to the log.
+      checks.push(...checked.checks.filter((c) => c.kind === 'warning'));
+      for (const [n, why] of checked.misfits) {
+        const t = taken[n]!;
+        t.rejected = t.picture;
+        t.picture = null;
+        t.why = `the picture does not show what the slide says${why ? `: ${why.replace(/[.\s]+$/, '')}` : ''}`;
+      }
+    }
+    return ran.output;
+  }
+}
+
+interface Example {
+  key: string;
+  /** The theme's files the script was written from: how close it is to a new theme. */
+  files: string[];
+  day: string;
+}
+
+/** The kept examples, oldest first. */
+function readExamples(dir: string): Example[] {
+  try {
+    const list = JSON.parse(readFileSync(join(dir, 'index.json'), 'utf8')) as unknown;
+    return Array.isArray(list) ? list.filter((e): e is Example => typeof e?.key === 'string' && /^[a-z0-9-]+$/.test(e.key) && Array.isArray(e.files) && typeof e.day === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+/** The examples for a new script: the same screen key first, then the most files in common; the newest when none share any. */
+function closestExamples(dir: string, known: Example[], key: string, files: string[]): { key: string; script: string }[] {
+  const ranked = known
+    .map((e, i) => ({ e, i, score: (e.key === key ? 1000 : 0) + e.files.filter((f) => files.includes(f)).length }))
+    .sort((a, b) => b.score - a.score || b.i - a.i);
+  const close = ranked.filter((r) => r.score > 0).slice(0, EXAMPLES_SHOWN);
+  return (close.length ? close : ranked.slice(0, 1)).flatMap(({ e }) => {
+    const file = join(dir, `${e.key}.spec.ts`);
+    return existsSync(file) ? [{ key: e.key, script: readFileSync(file, 'utf8') }] : [];
+  });
+}
+
+/** Keeps the scripts that worked, replacing an older one of the same key, and only the newest EXAMPLES. */
+function keepExamples(dir: string, kept: { key: string; files: string[]; script: string }[], day: string): void {
+  if (!kept.length) return;
+  const list = [...readExamples(dir).filter((e) => !kept.some((k) => k.key === e.key)), ...kept.map(({ key, files }) => ({ key, files, day }))];
+  mkdirSync(dir, { recursive: true });
+  for (const k of kept) writeFileSync(join(dir, `${k.key}.spec.ts`), k.script);
+  for (const old of list.splice(0, Math.max(0, list.length - EXAMPLES))) rmSync(join(dir, `${old.key}.spec.ts`), { force: true });
+  writeFileSync(join(dir, 'index.json'), `${JSON.stringify(list, null, 2)}\n`);
+}
+
+/** The theme's changed frontend files as they are now, then the files they import by a relative path, within a budget. */
+export function sourceFiles(root: string, theme: WrittenTheme, byHash: Map<string, Commit>, skip: string[]): SourceFile[] {
+  const changed = [...new Set((theme.commits ?? []).flatMap((h) => byHash.get(h)?.files ?? []))];
+  const skipped = (abs: string) => skip.some((s) => abs === s || abs.startsWith(s + sep));
+  const usable = (abs: string) => FRONTEND.test(abs) && !NOT_SCREEN.test(relative(root, abs).split(sep).join('/')) && !skipped(abs) && existsSync(abs) && statSync(abs).isFile();
+  const first = changed.map((f) => resolve(root, f)).filter(usable);
+  const imported = first.flatMap((abs) => relativeImports(abs)).filter((abs) => usable(abs) && !first.includes(abs));
+  const out: SourceFile[] = [];
+  let budget = SOURCE_CHARS;
+  for (const abs of [...new Set([...first, ...imported])]) {
+    if (out.length === MAX_FILES || budget <= 0) break;
+    const text = readFileSync(abs, 'utf8').slice(0, Math.min(FILE_CHARS, budget));
+    budget -= text.length;
+    out.push({ path: relative(root, abs).split(sep).join('/'), text });
+  }
+  return out;
+}
+
+const IMPORT = /(?:from\s+|import\s*\(\s*|import\s+)['"](\.{1,2}\/[^'"]+)['"]/g;
+const TRY_EXTENSIONS = ['', '.ts', '.tsx', '.js', '.jsx', '.vue', '.svelte', '/index.ts', '/index.tsx', '/index.js'];
+
+function relativeImports(abs: string): string[] {
+  const text = readFileSync(abs, 'utf8');
+  const out: string[] = [];
+  for (const m of text.matchAll(IMPORT)) {
+    const base = resolve(dirname(abs), m[1]!);
+    const found = TRY_EXTENSIONS.map((e) => base + e).find((p) => existsSync(p) && statSync(p).isFile());
+    if (found) out.push(found);
+  }
+  return out;
+}
+
+/** The import a script in the scripts folder writes for the kit: `../kit`, without the extension. */
+function importPath(scriptsDir: string, kitFile: string): string {
+  const rel = relative(scriptsDir, kitFile).split(sep).join('/').slice(0, -extname(kitFile).length || undefined);
+  return rel.startsWith('.') ? rel : `./${rel}`;
+}
+
+/** A screen key per theme title, once each: `margin-calculator`. */
+function keysFor(titles: string[]): string[] {
+  const used = new Set<string>();
+  return titles.map((title) => {
+    const base = title.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'close-up';
+    let key = base;
+    for (let n = 2; used.has(key); n++) key = `${base}-${n}`;
+    used.add(key);
+    return key;
+  });
+}
+
+/** The PNG files written since `since`, by screen key; a desktop picture wins over a phone one. */
+function freshPictures(output: string, since: number): Map<string, Buffer> {
+  const out = new Map<string, Buffer>();
+  if (!existsSync(output)) return out;
+  for (const file of readdirSync(output).sort()) {
+    const p = parseFile(file);
+    if (!p || p.dark || statSync(join(output, file)).mtimeMs < since) continue;
+    if (out.has(p.key) && p.device !== 'desktop') continue;
+    out.set(p.key, readFileSync(join(output, file)));
+  }
+  return out;
+}
+
+/**
+ * One script's failure block in Playwright's report: from its numbered header ("  1) [project] ›
+ * …/pipeline.spec.ts:3:5 › pipeline") to the next header or the summary. The lines printed while the
+ * tests ran name the script too, but hold no error, so they don't count.
+ */
+function failureBlock(output: string, key: string): string[] | null {
+  const lines = output.split('\n');
+  const named = (l: string) => l.includes(`${key}.spec.ts`) || l.includes(`/${key}.`);
+  const start = lines.findIndex((l) => /^\s*\d+\) /.test(l) && named(l));
+  if (start === -1) return null;
+  const end = lines.findIndex((l, i) => i > start && (/^\s*\d+\) /.test(l) || /^\s*\d+ (failed|passed|flaky|skipped|interrupted|did not run)\b/.test(l)));
+  return lines.slice(start, end === -1 ? undefined : end);
+}
+
+/**
+ * The first error Playwright reported for one script, with what it was waiting for, in one line:
+ * read from the script's own failure block, never from another script's.
+ */
+export function scriptError(output: string, key: string): string | null {
+  const block = failureBlock(output, key)?.map((l) => l.trim());
+  const error = block?.find((l) => /^(\w*Error|expect\()/.test(l));
+  if (!block || !error) return null;
+  const waiting = block.find((l) => /^- waiting for /.test(l));
+  const text = `${error.replace(/^Error:\s*/, '').replace(/\.$/, '')}${waiting ? `, ${waiting.slice(2)}` : ''}`;
+  return text.length > 240 ? `${text.slice(0, 239)}…` : text;
+}
+
+/**
+ * What the page held when a script failed: Playwright writes it to error-context.md and prints the
+ * path ("Error Context: e2e/results/.../error-context.md") from the folder it runs in, which is the
+ * output's folder or one above it.
+ */
+export function errorContext(output: string, key: string, from: string[]): string | null {
+  const line = failureBlock(output, key)?.find((l) => /Error Context:\s*\S/.test(l));
+  const path = line?.replace(/^.*Error Context:\s*/, '').trim();
+  if (!path) return null;
+  const file = from.map((dir) => resolve(dir, path)).find((f) => existsSync(f) && statSync(f).isFile());
+  return file ? readFileSync(file, 'utf8') : null;
+}
+
+/** The folders from `dir` up to `root`, the nearest first: where a command may have run. */
+function dirsUp(dir: string, root: string): string[] {
+  const out: string[] = [];
+  for (let d = dir; d.startsWith(root) && d !== root; d = dirname(d)) out.push(d);
+  return out;
+}
+
+/** The part of the command's output about one script: its failure block, else from the first line that names it, else the end. */
+export function outputAbout(output: string, key: string): string {
+  const block = failureBlock(output, key);
+  if (block) return block.join('\n');
+  const lines = output.split('\n');
+  const at = lines.findIndex((l) => l.includes(key));
+  return (at === -1 ? lines.slice(-60) : lines.slice(Math.max(0, at - 2), at + 60)).join('\n');
+}

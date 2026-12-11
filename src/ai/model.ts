@@ -1,20 +1,54 @@
+import { readBody, readMessage, StreamError, type AnthropicMessage } from './stream.ts';
+
 export interface ToolSpec {
   name: string;
   description: string;
   input_schema: Record<string, unknown>;
 }
 
+/** A picture sent with a request, for models that read images: base64, without the data: prefix. */
+export interface ModelImage {
+  mediaType: 'image/png' | 'image/jpeg';
+  data: string;
+}
+
 export interface ModelRequest {
   system: string;
   messages: string[];
+  /** Pictures for the model to look at, sent before the messages. */
+  images?: ModelImage[];
   tool: ToolSpec;
   maxTokens: number;
+  /**
+   * How many of the messages are sent again exactly the same (the writer's retry resends them all).
+   * Providers that cache on request put a cache breakpoint after them; the system prompt always gets one.
+   */
+  cacheMessages?: number;
+  /** Told what happens while the answer is on its way: still writing, a retry and why, the fallback. */
+  progress?: (message: string) => void;
+}
+
+/**
+ * Tokens of one answer. `input` counts every input token, cached or not, so summing input and
+ * output stays right; cacheRead and cacheWrite say how many of them came from or went into the
+ * provider's prompt cache, and are priced differently.
+ */
+export interface Usage {
+  input: number;
+  output: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+}
+
+/** Usage with the cache counts only when there are any, so an uncached answer looks as before. */
+export function usageOf(input: number, output: number, cacheRead = 0, cacheWrite = 0): Usage {
+  return { input, output, ...(cacheRead ? { cacheRead } : {}), ...(cacheWrite ? { cacheWrite } : {}) };
 }
 
 export interface ModelAnswer {
   toolInput: Record<string, unknown> | null;
   model: string;
-  usage: { input: number; output: number };
+  usage: Usage;
 }
 
 /** What the writer needs from a model. Swap it for a fake in tests, or for another provider. */
@@ -82,7 +116,13 @@ export function extractJson(text: string | null | undefined): Record<string, unk
 }
 
 const API = 'https://api.anthropic.com/v1/messages';
+/** Time limit of a call that does not stream (the OpenAI-compatible endpoints). */
 const TIMEOUT_MS = 180_000;
+/** The Anthropic answer streams, so a long one is fine as long as bytes keep coming. */
+const IDLE_MS = 90_000;
+const TOTAL_MS = 900_000;
+/** How often a long call says it is still writing. */
+const PROGRESS_MS = 30_000;
 const RETRIES = 3;
 
 /** The Anthropic Messages API, asked to answer through one tool, with retries and a fallback model. */
@@ -91,12 +131,14 @@ export class AnthropicClient implements ModelClient {
   private readonly model: string;
   private readonly fallback: string | null;
   private readonly fetchImpl: typeof fetch;
+  private readonly cache: boolean;
 
-  constructor(apiKey: string, model: string, fallback: string | null, fetchImpl: typeof fetch = fetch) {
+  constructor(apiKey: string, model: string, fallback: string | null, fetchImpl: typeof fetch = fetch, cache = true) {
     this.apiKey = apiKey;
     this.model = model;
     this.fallback = fallback;
     this.fetchImpl = fetchImpl;
+    this.cache = cache;
     if (!apiKey) throw new ModelError('ANTHROPIC_API_KEY is not set. Create a key at https://console.anthropic.com and set it as an environment variable (in GitHub: a repository secret).');
   }
 
@@ -105,6 +147,7 @@ export class AnthropicClient implements ModelClient {
       return await this.call(this.model, request);
     } catch (e) {
       if (!this.fallback || this.fallback === this.model || (e instanceof ModelError && /401|403|invalid x-api-key/i.test(e.message))) throw e;
+      request.progress?.(`${this.model} failed (${reason(e)}); asking ${this.fallback}`);
       return this.call(this.fallback, request);
     }
   }
@@ -113,34 +156,64 @@ export class AnthropicClient implements ModelClient {
     const body = JSON.stringify({
       model,
       max_tokens: request.maxTokens,
-      system: withToolInstruction(request),
-      messages: [{ role: 'user', content: request.messages.map((text) => ({ type: 'text', text })) }],
+      system: [{ type: 'text', text: withToolInstruction(request), ...(this.cache ? CACHED : {}) }],
+      messages: [{ role: 'user', content: withCacheMark([...(request.images ?? []).map((i) => ({ type: 'image', source: { type: 'base64', media_type: i.mediaType, data: i.data } })), ...request.messages.map((text) => ({ type: 'text', text }))], this.cache ? cachedBlock(request) : -1) }],
       // Strict: the arguments always match the schema. Without it, a large answer sometimes came
       // back with a list as broken JSON text.
       tools: [{ ...request.tool, strict: true }],
       // Claude Opus 5.5, Sonnet 5.5 and later refuse a forced tool (400), so the prompt asks for it.
       tool_choice: { type: 'auto' },
+      // Streamed, so the connection is never quiet while the answer is written: a VPN or proxy
+      // that drops an idle connection after a minute otherwise ends the call with "fetch failed".
+      stream: true,
     });
     let last: unknown;
     for (let attempt = 0; attempt < RETRIES; attempt++) {
+      if (attempt > 0) request.progress?.(`${model}: try ${attempt} of ${RETRIES} failed (${reason(last)}); trying again`);
+      const abort = new AbortController();
+      // While the answer is written, say so now and then, so a long wait never looks like a hang.
+      const started = Date.now();
+      let received = 0;
+      const beat = setInterval(() => request.progress?.(`${model} is still writing: ${Math.round((Date.now() - started) / 1000)} s${received ? `, ${Math.round(received / 1024)} KB in` : ', waiting for the first words'}`), PROGRESS_MS);
+      const total = setTimeout(() => abort.abort(new Error(`Anthropic API: no answer within ${TOTAL_MS / 60_000} minutes`)), TOTAL_MS);
+      let idle = setTimeout(() => {}, 0);
+      const alive = () => {
+        clearTimeout(idle);
+        idle = setTimeout(() => abort.abort(new Error(`Anthropic API: the connection was silent for ${IDLE_MS / 1000} seconds`)), IDLE_MS);
+      };
       try {
+        alive();
         const res = await this.fetchImpl(API, {
           method: 'POST',
           headers: { 'content-type': 'application/json', 'x-api-key': this.apiKey, 'anthropic-version': '2023-06-01' },
           body,
-          signal: AbortSignal.timeout(TIMEOUT_MS),
+          signal: abort.signal,
         });
-        const text = await res.text();
-        if (!res.ok) {
-          const err = new ModelError(`Anthropic API ${res.status}: ${text.slice(0, 300)}`);
-          if (res.status === 429 || res.status >= 500) {
-            last = err;
+        const text = await readBody(res, (bytes) => {
+          received += bytes;
+          alive();
+        });
+        let failure: ModelError | null = null;
+        let status = res.status;
+        let data: AnthropicMessage = {};
+        if (!res.ok) failure = new ModelError(`Anthropic API ${res.status}: ${text.slice(0, 300)}`);
+        else {
+          try {
+            data = readMessage(text);
+          } catch (e) {
+            if (!(e instanceof StreamError)) throw e;
+            status = e.status;
+            failure = new ModelError(`Anthropic API ${e.status}: ${e.message.slice(0, 300)}`);
+          }
+        }
+        if (failure) {
+          if (status === 429 || status >= 500) {
+            last = failure;
             await sleep(retryAfter(res) ?? 2 ** attempt * 2000);
             continue;
           }
-          throw err;
+          throw failure;
         }
-        const data = JSON.parse(text) as { content?: { type: string; name?: string; input?: unknown }[]; stop_reason?: string; model?: string; usage?: { input_tokens?: number; output_tokens?: number } };
         const block = data.content?.find((b) => b.type === 'tool_use' && b.name === request.tool.name);
         const answerText = data.content?.filter((b) => b.type === 'text').map((b) => (b as { text?: string }).text ?? '').join('\n') ?? '';
         const toolInput = block && typeof block.input === 'object' && block.input !== null ? (block.input as Record<string, unknown>) : extractJson(answerText);
@@ -149,18 +222,44 @@ export class AnthropicClient implements ModelClient {
         return {
           toolInput: unpackStrings(toolInput),
           model: data.model ?? model,
-          usage: { input: data.usage?.input_tokens ?? 0, output: data.usage?.output_tokens ?? 0 },
+          usage: anthropicUsage(data.usage),
         };
       } catch (e) {
         if (e instanceof ModelError && !/Anthropic API (429|5\d\d)/.test(e.message)) throw e;
         last = e;
         if (attempt < RETRIES - 1) await sleep(2 ** attempt * 2000);
+      } finally {
+        clearTimeout(total);
+        clearTimeout(idle);
+        clearInterval(beat);
       }
     }
     throw last instanceof Error ? last : new ModelError(String(last));
   }
 }
 
+/** An Anthropic cache breakpoint: the prompt up to and including this block is cached for five minutes. */
+const CACHED = { cache_control: { type: 'ephemeral' } };
+
+/**
+ * The content block a cache breakpoint goes on: the last of the messages the request says are
+ * sent again, after any pictures. -1 when none are.
+ */
+export function cachedBlock(request: ModelRequest): number {
+  const n = Math.min(request.cacheMessages ?? 0, request.messages.length);
+  return n > 0 ? (request.images?.length ?? 0) + n - 1 : -1;
+}
+
+function withCacheMark(blocks: Record<string, unknown>[], at: number): Record<string, unknown>[] {
+  return blocks.map((b, i) => (i === at ? { ...b, ...CACHED } : b));
+}
+
+/** Anthropic counts cached input apart from input_tokens; Usage.input holds all of it. */
+function anthropicUsage(u: AnthropicMessage['usage']): Usage {
+  const cacheRead = u?.cache_read_input_tokens ?? 0;
+  const cacheWrite = u?.cache_creation_input_tokens ?? 0;
+  return usageOf((u?.input_tokens ?? 0) + cacheRead + cacheWrite, u?.output_tokens ?? 0, cacheRead, cacheWrite);
+}
 
 /** How an OpenAI-compatible endpoint is called. Presets for known services are in providers.ts. */
 export interface CompatibleOptions {
@@ -181,6 +280,14 @@ export interface CompatibleOptions {
   /** The environment variable for the key, for the error message. */
   keyEnv?: string;
   timeoutMs?: number;
+}
+
+/** Why a try failed, in a few words: the status and message, or the network error under "fetch failed". */
+function reason(e: unknown): string {
+  if (!(e instanceof Error)) return String(e);
+  const cause = (e as { cause?: { code?: string; message?: string } }).cause;
+  const text = e.message === 'fetch failed' && cause ? `fetch failed: ${cause.code ?? cause.message ?? 'network error'}` : e.message;
+  return text.replace(/\s+/g, ' ').slice(0, 120);
 }
 
 const OPENAI_API = 'https://api.openai.com/v1';
@@ -252,7 +359,7 @@ export class OpenAIClient implements ModelClient {
         ...(this.options.keyRequired ? { max_completion_tokens: request.maxTokens } : { max_tokens: request.maxTokens }),
         messages: [
           { role: 'system', content: `${request.system}\n\n${request.tool.description}\nAnswer with one JSON object and nothing else. It must match this JSON schema:\n${JSON.stringify(request.tool.input_schema)}` },
-          { role: 'user', content: request.messages.join('\n\n') },
+          { role: 'user', content: userContent(request) },
         ],
         response_format: { type: 'json_schema', json_schema: { name: request.tool.name, schema: request.tool.input_schema, strict: false } },
         ...effort,
@@ -263,7 +370,7 @@ export class OpenAIClient implements ModelClient {
       max_completion_tokens: request.maxTokens,
       messages: [
         { role: 'system', content: request.system },
-        { role: 'user', content: request.messages.join('\n\n') },
+        { role: 'user', content: userContent(request) },
       ],
       tools: [{ type: 'function', function: { name: request.tool.name, description: request.tool.description, parameters: request.tool.input_schema } }],
       tool_choice: toolChoice === 'function' ? { type: 'function', function: { name: request.tool.name } } : toolChoice,
@@ -296,7 +403,7 @@ export class OpenAIClient implements ModelClient {
         const data = JSON.parse(text) as {
           choices?: { finish_reason?: string; message?: { content?: string | null; tool_calls?: { function?: { name?: string; arguments?: string } }[] } }[];
           model?: string;
-          usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+          usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } };
         };
         const message = data.choices?.[0]?.message;
         const call = message?.tool_calls?.find((t) => t.function?.name === request.tool.name) ?? message?.tool_calls?.[0];
@@ -305,7 +412,9 @@ export class OpenAIClient implements ModelClient {
         // Gemini leaves its thinking out of completion_tokens but bills it as output: total minus prompt has it.
         const prompt = data.usage?.prompt_tokens ?? 0;
         const output = Math.max(data.usage?.completion_tokens ?? 0, (data.usage?.total_tokens ?? 0) - prompt);
-        return { toolInput: unpackStrings(input), model: data.model ?? model, usage: { input: prompt, output } };
+        // Caching here is automatic, by prefix: prompt_tokens includes the cached ones, when the service reports them.
+        const usage = usageOf(prompt, output, data.usage?.prompt_tokens_details?.cached_tokens);
+        return { toolInput: unpackStrings(input), model: data.model ?? model, usage };
       } catch (e) {
         if (e instanceof ModelError && !new RegExp(`${label} API (429|5\\d\\d)`).test(e.message)) throw e;
         if (e instanceof Error && e.name === 'TypeError' && /fetch failed/.test(e.message)) {
@@ -318,8 +427,15 @@ export class OpenAIClient implements ModelClient {
   }
 }
 
+/** The user turn: plain text, or text and pictures as parts when there are pictures. */
+function userContent(request: ModelRequest): string | Record<string, unknown>[] {
+  const text = request.messages.join('\n\n');
+  if (!request.images?.length) return text;
+  return [{ type: 'text', text }, ...request.images.map((i) => ({ type: 'image_url', image_url: { url: `data:${i.mediaType};base64,${i.data}` } }))];
+}
+
 /** A 400 that says the endpoint or model takes no tool calls (or not with its settings). */
-function refusesTools(message: string): boolean {
+export function refusesTools(message: string): boolean {
   return / API 400/.test(message) && /\btools?\b|function|tool_choice/i.test(message) && /not supported|unsupported|does not support/i.test(message);
 }
 

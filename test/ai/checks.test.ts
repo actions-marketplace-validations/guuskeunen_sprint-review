@@ -18,6 +18,13 @@ test('clean strips ticket numbers, PR numbers and hashes', () => {
   assert.equal(clean('Fixed in abc1234f the overview', 10), 'Fixed in the overview');
 });
 
+test('clean keeps standard names that look like ticket keys', () => {
+  assert.equal(clean('Exports now use UTF-8 so accents survive', 20), 'Exports now use UTF-8 so accents survive');
+  assert.equal(clean('Files are checked with SHA-256 (ENG-12)', 20), 'Files are checked with SHA-256');
+  assert.equal(clean('Dates follow ISO-8601, e-invoices follow EN-16931', 20), 'Dates follow ISO-8601, e-invoices follow EN-16931');
+  assert.equal(clean('Faster list (PROJ-1234, PR-12)', 20), 'Faster list');
+});
+
 test('clean rejects exclamation marks, emoji and long text', () => {
   assert.equal(clean('Great news!', 10), null);
   assert.equal(clean('Ship it 🚀', 10), null);
@@ -167,6 +174,99 @@ test('the writer is told which pictures are close-ups, and that no picture beats
   const { normalize } = await import('../../src/config.ts');
   const c = normalize({ screenshots: { source: 'capture', pages: { companies: '/companies', contacts: { url: '/c/1', selector: 'section' } }, names: { contacts: 'Company contacts' } } }, '/tmp');
   const text = JSON.stringify(writerTool(c, [], ['Companies (desktop)', 'Company contacts (desktop)']));
-  assert.match(text, /prefer them when they fit: Company contacts \(desktop\)\./);
+  assert.match(text, /prefer them when one shows the change itself: Company contacts \(desktop\)\./);
   assert.match(text, /worse than none/);
+});
+
+test('the writer reads what each picture shows, since it never sees the pictures', async () => {
+  const { writerTool } = await import('../../src/ai/prompt.ts');
+  const { normalize } = await import('../../src/config.ts');
+  const c = normalize({ screenshots: { source: 'capture', pages: { 'three-ws': { url: '/c/1', selector: 'section' }, gone: '/gone' }, names: { 'three-ws': 'The 3 Ws' }, descriptions: { 'three-ws': 'Why to contact a company now', gone: 'Not taken today' } } }, '/tmp');
+  const text = JSON.stringify(writerTool(c, [], ['The 3 Ws (desktop)']));
+  assert.match(text, /What each picture shows: The 3 Ws \(desktop\): Why to contact a company now\./);
+  assert.doesNotMatch(text, /Not taken today/, 'only pictures there are');
+  assert.throws(() => normalize({ screenshots: { source: 'capture', pages: { a: '/a' }, descriptions: { a: 3 } } }, '/tmp'), /screenshots.descriptions/);
+});
+
+test('screenshots.check is on unless turned off, and must be true or false', async () => {
+  const { normalize } = await import('../../src/config.ts');
+  const on = (check: unknown) => normalize({ screenshots: { source: 'git', dir: 'shots', ...(check === undefined ? {} : { check }) } }, '/tmp').screenshots;
+  assert.equal((on(undefined) as { check: boolean }).check, true);
+  assert.equal((on(false) as { check: boolean }).check, false);
+  assert.equal((on(true) as { check: boolean }).check, true);
+  assert.throws(() => on('yes'), /screenshots.check/);
+});
+
+test('also shipped is checked like a point: it names a sprint commit, product work only, nothing said twice, and logged', () => {
+  const w = parse(
+    {
+      themes: [{ title: 'Timeline', icon: 'users', screen: 'none', value: 'quality', effect: 'One page.', points: [{ text: 'One list', commits: ['abc1234'] }], notes: '' }],
+      also_shipped: [
+        { text: 'Exports keep their order (#12)', commits: ['abc1234'] },
+        { text: 'A change nobody made', commits: ['9999999'] },
+        { text: 'Builds are cached', commits: ['def5678'] },
+        { text: 'One list', commits: ['abc1234'] },
+        { text: 'This line about the export is far too long for a compact list of changes', commits: ['abc1234'] },
+        { text: 'Great news!', commits: ['abc1234'] },
+      ],
+      under_the_hood: [],
+    },
+    commits,
+    [],
+    [],
+    config,
+  );
+  assert.deepEqual(w.alsoShipped, ['Exports keep their order'], 'the ticket number comes out, like on a point');
+  assert.ok(w.checks.some((c) => c.kind === 'dropped' && c.text === 'A change nobody made' && /Names no change/.test(c.reason)));
+  assert.ok(w.checks.some((c) => c.kind === 'moved' && c.text === 'Builds are cached'));
+  assert.deepEqual(w.underTheHood, [{ text: 'Builds are cached', kind: 'maintenance' }], 'work without product code goes under the hood');
+  assert.ok(w.checks.some((c) => c.kind === 'dropped' && c.text === 'One list' && /Already on a slide/.test(c.reason)));
+  assert.ok(w.checks.some((c) => c.kind === 'dropped' && /far too long/.test(c.text)));
+  assert.ok(w.checks.some((c) => c.kind === 'dropped' && c.text === 'Great news!'));
+});
+
+test('also shipped keeps at most limits.alsoShipped lines, and says what it dropped', () => {
+  const lines = ['Exports keep their order', 'Search finds bikes by color', 'Receipts show the branch', 'Prices round to cents'].map((text) => ({ text, commits: ['abc1234'] }));
+  const w = parse({ themes: [], also_shipped: lines, under_the_hood: [] }, commits, [], [], normalize({ limits: { alsoShipped: 2 } }, '/tmp'));
+  assert.deepEqual(w.alsoShipped, ['Exports keep their order', 'Search finds bikes by color']);
+  assert.equal(w.checks.filter((c) => c.kind === 'dropped' && /limits\.alsoShipped/.test(c.reason)).length, 2);
+  assert.equal(normalize({}, '/tmp').limits.alsoShipped, 12);
+  assert.deepEqual(parse({ themes: [], under_the_hood: [] }, commits, [], [], config).alsoShipped, [], 'an answer without the list has none');
+});
+
+test('lines for the audience: only the groups it names, once, each line backed by a product commit, three at most', async () => {
+  const { audienceGroups } = await import('../../src/config.ts');
+  assert.deepEqual(audienceGroups(normalize({}, '/tmp').audience), ['marketing', 'sales', 'support'], 'the business preset names three groups');
+  assert.deepEqual(audienceGroups(normalize({ audience: 'customers' }, '/tmp').audience), [], 'customers name no groups');
+  assert.deepEqual(audienceGroups('Our sales team'), [], 'one group: the whole deck already speaks to it');
+  const business = normalize({ product: { name: 'Spoke' } }, '/tmp');
+  const line = (text: string, hash = 'abc1234') => ({ text, commits: [hash] });
+  const w = parse(
+    {
+      for_audience: [
+        { group: 'Sales', lines: [line('Sales sees every repair of a customer'), line('A cached build', 'def5678'), line('Invented', '0000000'), line('Two'), line('Three'), line('Four')] },
+        { group: 'sales', lines: [line('Again')] },
+        { group: 'legal', lines: [line('Not a group of this audience')] },
+        { group: 'support', lines: [line('A cached build', 'def5678')] },
+      ],
+    },
+    commits,
+    [],
+    [],
+    business,
+  );
+  assert.deepEqual(w.forAudience, [{ group: 'sales', lines: ['Sales sees every repair of a customer', 'Two', 'Three'] }]);
+  assert.ok(w.checks.some((c) => c.text === 'For legal'));
+  assert.ok(w.checks.some((c) => c.text === 'For sales'), 'a group named twice');
+  assert.ok(w.checks.some((c) => c.reason.includes('no change to the product')));
+  assert.deepEqual(parse({ for_audience: [] }, commits, [], [], config).forAudience, []);
+});
+
+test('the writer is asked for lines per group only when the audience names groups', async () => {
+  const { writerTool } = await import('../../src/ai/prompt.ts');
+  type Prop = { items?: { properties: { group: { enum: string[] } } } };
+  const props = (audience?: string) => writerTool(normalize(audience ? { audience } : {}, '/tmp'), [], []).input_schema.properties as unknown as Record<string, Prop>;
+  assert.deepEqual(props().for_audience?.items?.properties.group.enum, ['marketing', 'sales', 'support']);
+  assert.equal(props('executives').for_audience, undefined);
+  assert.deepEqual(props('Account managers in sales and the support desk').for_audience?.items?.properties.group.enum, ['sales', 'support']);
 });

@@ -19,6 +19,8 @@ const EN = {
   onPhone: '{name} on a phone',
   roadmapLabel: 'Roadmap',
   roadmapReached: '{n} of {total} milestones reached',
+  roadmapMoved: 'What this sprint moved',
+  roadmapOutside: 'Outside the roadmap',
   hoodLabel: 'Behind the scenes',
   hoodTitle: 'Also shipped',
   questions: 'Questions',
@@ -51,6 +53,10 @@ const EN = {
   value_insight: 'More insight',
   moreLabel: 'Also new',
   moreTitle: 'More changes this sprint',
+  audienceLabel: 'For you',
+  audienceTitle: 'What changes for you',
+  alsoLabel: 'Also changed',
+  alsoTitle: 'Everything else users will notice',
   kind_security: 'Security',
   kind_reliability: 'Reliability',
   kind_speed: 'Speed',
@@ -58,13 +64,16 @@ const EN = {
   roadmapNext: 'Next',
   feedbackTitle: 'What we would like to hear from you',
   lastTimeLabel: 'Last sprint',
-  lastTimeTitle: '{n} of {total} things we said were next are done',
+  lastTimeTitle: 'How far we got on what we said was next',
   statusDone: 'Done',
   statusOpen: 'Not yet',
+  statusMoved: 'In progress',
   roadmapNow: 'Now',
   roadmapPlanTitle: 'What we are working on',
   answeredLabel: 'You asked',
   answeredTitle: 'What we did with your requests',
+  releasedOne: 'Released {version}',
+  releasedMany: '{n} releases: {first} → {last}',
 };
 
 export type LabelKey = keyof typeof EN;
@@ -86,6 +95,8 @@ const NL: Labels = {
   onPhone: '{name} op een telefoon',
   roadmapLabel: 'Roadmap',
   roadmapReached: '{n} van de {total} mijlpalen bereikt',
+  roadmapMoved: 'Wat deze sprint bewoog',
+  roadmapOutside: 'Buiten de roadmap',
   hoodLabel: 'Achter de schermen',
   hoodTitle: 'Ook opgeleverd',
   questions: 'Vragen',
@@ -118,6 +129,10 @@ const NL: Labels = {
   value_insight: 'Meer inzicht',
   moreLabel: 'Ook nieuw',
   moreTitle: 'Meer veranderingen deze sprint',
+  audienceLabel: 'Voor jou',
+  audienceTitle: 'Wat er voor jou verandert',
+  alsoLabel: 'Ook veranderd',
+  alsoTitle: 'Al het andere dat gebruikers merken',
   kind_security: 'Beveiliging',
   kind_reliability: 'Betrouwbaarheid',
   kind_speed: 'Snelheid',
@@ -125,13 +140,16 @@ const NL: Labels = {
   roadmapNext: 'Volgende',
   feedbackTitle: 'Wat we graag van jullie horen',
   lastTimeLabel: 'Vorige sprint',
-  lastTimeTitle: '{n} van de {total} dingen die we als volgende noemden zijn klaar',
+  lastTimeTitle: 'Hoe ver we kwamen met wat we als volgende noemden',
   statusDone: 'Klaar',
   statusOpen: 'Nog niet',
+  statusMoved: 'Onderweg',
   roadmapNow: 'Nu',
   roadmapPlanTitle: 'Waar we aan werken',
   answeredLabel: 'Jullie vroegen',
   answeredTitle: 'Wat we met jullie verzoeken deden',
+  releasedOne: 'Versie {version} uitgebracht',
+  releasedMany: '{n} versies: {first} → {last}',
 };
 
 const DE: Labels = {
@@ -150,6 +168,8 @@ const DE: Labels = {
   onPhone: '{name} auf dem Smartphone',
   roadmapLabel: 'Roadmap',
   roadmapReached: '{n} von {total} Meilensteinen erreicht',
+  roadmapMoved: 'Was dieser Sprint bewegt hat',
+  roadmapOutside: 'Außerhalb der Roadmap',
   hoodLabel: 'Hinter den Kulissen',
   hoodTitle: 'Außerdem geliefert',
   questions: 'Fragen',
@@ -182,6 +202,10 @@ const DE: Labels = {
   value_insight: 'Mehr Einblick',
   moreLabel: 'Auch neu',
   moreTitle: 'Weitere Änderungen in diesem Sprint',
+  audienceLabel: 'Für Sie',
+  audienceTitle: 'Was sich für Sie ändert',
+  alsoLabel: 'Auch geändert',
+  alsoTitle: 'Alles andere, was Nutzer bemerken',
   kind_security: 'Sicherheit',
   kind_reliability: 'Zuverlässigkeit',
   kind_speed: 'Geschwindigkeit',
@@ -189,13 +213,16 @@ const DE: Labels = {
   roadmapNext: 'Als Nächstes',
   feedbackTitle: 'Was wir gern von Ihnen hören',
   lastTimeLabel: 'Letzter Sprint',
-  lastTimeTitle: '{n} von {total} angekündigten nächsten Schritten sind erledigt',
+  lastTimeTitle: 'Wie weit wir mit den angekündigten nächsten Schritten kamen',
   statusDone: 'Erledigt',
   statusOpen: 'Noch nicht',
+  statusMoved: 'In Arbeit',
   roadmapNow: 'Jetzt',
   roadmapPlanTitle: 'Woran wir arbeiten',
   answeredLabel: 'Sie haben gefragt',
   answeredTitle: 'Was wir mit Ihren Wünschen gemacht haben',
+  releasedOne: 'Version {version} veröffentlicht',
+  releasedMany: '{n} Versionen: {first} → {last}',
 };
 
 const FR: Labels = {
@@ -214,6 +241,8 @@ const FR: Labels = {
   onPhone: '{name} sur un téléphone',
   roadmapLabel: 'Feuille de route',
   roadmapReached: '{n} jalons atteints sur {total}',
+  roadmapMoved: 'Ce que ce sprint a fait avancer',
+  roadmapOutside: 'Hors feuille de route',
   hoodLabel: 'En coulisses',
   hoodTitle: 'Également livré',
   questions: 'Questions',
@@ -246,6 +275,10 @@ const FR: Labels = {
   value_insight: 'Plus de visibilité',
   moreLabel: 'Aussi nouveau',
   moreTitle: 'Autres changements de ce sprint',
+  audienceLabel: 'Pour vous',
+  audienceTitle: 'Ce qui change pour vous',
+  alsoLabel: 'Aussi modifié',
+  alsoTitle: 'Tout le reste que les utilisateurs verront',
   kind_security: 'Sécurité',
   kind_reliability: 'Fiabilité',
   kind_speed: 'Rapidité',
@@ -253,13 +286,16 @@ const FR: Labels = {
   roadmapNext: 'Ensuite',
   feedbackTitle: 'Ce que nous aimerions savoir',
   lastTimeLabel: 'Sprint précédent',
-  lastTimeTitle: '{n} sur {total} des prochaines étapes annoncées sont faites',
+  lastTimeTitle: 'Où en sont les prochaines étapes annoncées',
   statusDone: 'Fait',
   statusOpen: 'Pas encore',
+  statusMoved: 'En cours',
   roadmapNow: 'Maintenant',
   roadmapPlanTitle: 'Ce sur quoi nous travaillons',
   answeredLabel: 'Vous avez demandé',
   answeredTitle: 'Ce que nous avons fait de vos demandes',
+  releasedOne: 'Version {version} publiée',
+  releasedMany: '{n} versions : {first} → {last}',
 };
 
 const ES: Labels = {
@@ -278,6 +314,8 @@ const ES: Labels = {
   onPhone: '{name} en un móvil',
   roadmapLabel: 'Hoja de ruta',
   roadmapReached: '{n} de {total} hitos alcanzados',
+  roadmapMoved: 'Lo que movió este sprint',
+  roadmapOutside: 'Fuera de la hoja de ruta',
   hoodLabel: 'Entre bastidores',
   hoodTitle: 'También entregado',
   questions: 'Preguntas',
@@ -310,6 +348,10 @@ const ES: Labels = {
   value_insight: 'Más visibilidad',
   moreLabel: 'También nuevo',
   moreTitle: 'Más cambios en este sprint',
+  audienceLabel: 'Para ti',
+  audienceTitle: 'Qué cambia para ti',
+  alsoLabel: 'También cambió',
+  alsoTitle: 'Todo lo demás que notarán los usuarios',
   kind_security: 'Seguridad',
   kind_reliability: 'Fiabilidad',
   kind_speed: 'Velocidad',
@@ -317,13 +359,16 @@ const ES: Labels = {
   roadmapNext: 'Siguiente',
   feedbackTitle: 'Lo que nos gustaría saber',
   lastTimeLabel: 'Sprint anterior',
-  lastTimeTitle: '{n} de {total} próximos pasos anunciados están hechos',
+  lastTimeTitle: 'Cuánto avanzamos en los próximos pasos anunciados',
   statusDone: 'Hecho',
   statusOpen: 'Todavía no',
+  statusMoved: 'En curso',
   roadmapNow: 'Ahora',
   roadmapPlanTitle: 'En qué estamos trabajando',
   answeredLabel: 'Ustedes pidieron',
   answeredTitle: 'Lo que hicimos con sus peticiones',
+  releasedOne: 'Versión {version} publicada',
+  releasedMany: '{n} versiones: {first} → {last}',
 };
 
 const NAMES: Record<string, string> = { english: 'en', dutch: 'nl', nederlands: 'nl', german: 'de', deutsch: 'de', french: 'fr', 'français': 'fr', spanish: 'es', 'español': 'es' };
@@ -359,4 +404,11 @@ export function longDate(iso: string, language: string): string {
 
 export function shortDate(iso: string, language: string): string {
   return new Intl.DateTimeFormat(localeOf(language), { day: 'numeric', month: 'long', timeZone: 'UTC' }).format(new Date(`${iso}T00:00:00Z`));
+}
+
+/** The versions a sprint released, as one short line: "Released 0.6.0", or "3 releases: 0.5.1 → 0.6.0". Null when none. */
+export function releasedText(versions: string[] | undefined, t: Labels): string | null {
+  if (!versions?.length) return null;
+  if (versions.length === 1) return fill(t.releasedOne, { version: versions[0]! });
+  return fill(t.releasedMany, { n: versions.length, first: versions[0]!, last: versions.at(-1)! });
 }

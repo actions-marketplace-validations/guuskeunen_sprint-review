@@ -1,14 +1,15 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import type { Review } from '../types.ts';
-import { fill, labelsFor, localeOf, type Labels } from './i18n.ts';
+import { isTone, pointText, TONES, type Point, type Review } from '../types.ts';
+import { fill, labelsFor, localeOf, releasedText, type Labels } from './i18n.ts';
 import { palette } from './colors.ts';
-import { themeIcon, valueIcon } from './icons.ts';
+import { buttonIcon, themeIcon, valueIcon } from './icons.ts';
 import { imageSize } from './images.ts';
 import { change, trendPoints } from './numbers.ts';
-import { coverPicture, isWide, numbers, planDeck } from './plan.ts';
-import type { DeckConfig } from '../config.ts';
+import { ALSO_ROOMY, STACK, coverChoice, coverName, coverTitle, groupName, fileName, isTall, isWide, numbers, planDeck, roadmapMoves } from './plan.ts';
+import { defaultDeck, type DeckConfig } from '../config.ts';
 import { fontFaceCss, type FontFace } from '../brand/fonts.ts';
+import { script } from './deck-script.ts';
 type PlannedSlide = ReturnType<typeof planDeck>[number];
 
 const CSS = readFileSync(fileURLToPath(new URL('../../assets/deck.css', import.meta.url)), 'utf8');
@@ -19,6 +20,8 @@ export interface RenderOptions {
   color?: string | null;
   /** A data URI. */
   logo?: string | null;
+  /** A data URI: the logo for deck.cover.picture logo (the brand logo when not given). */
+  coverLogo?: string | null;
   labels?: Record<string, string>;
   goal?: string | null;
   /** light (default) or dark. */
@@ -29,6 +32,8 @@ export interface RenderOptions {
   deck?: DeckConfig;
   /** Font files inside the deck, so the brand fonts show on any laptop. */
   fontFaces?: FontFace[];
+  /** A deck.pptx is written beside the deck: the deck opened from disk offers it under Download. */
+  pptxBeside?: boolean;
 }
 
 /** A font name from a config or a .pptx, quoted, with the theme's own fonts behind it. Anything odd is dropped. */
@@ -45,32 +50,50 @@ function fontStack(name: string): string {
 /** A clip for a video src: only an mp4 or webm data URI passes. */
 export const VIDEO_DATA_URI = /^data:video\/(mp4|webm);base64,[A-Za-z0-9+/=]+$/;
 export const IMAGE_DATA_URI = /^data:image\/(png|jpeg|webp|gif|svg\+xml);base64,[A-Za-z0-9+/=]+$/;
+/** A picture's alt text: its name, then what it shows when the model looked at it. */
+function withAbout(name: string, about: string | undefined): string {
+  return about ? `${name}: ${about}` : name;
+}
+
 /**
  * A before or after picture in a box with the after picture's shape, so both show the same size
- * and a frame around the change sits exactly on it at any size. Phones keep their own shape.
+ * and a frame around the change sits exactly on it at any size. A phone shows one screen around
+ * the change; a full-page phone picture from an older review shows its top, without a frame.
  */
 function shot(uri: string, alt: string, s: Review['screens'][number], frame: boolean): string {
   const img = `<img src="${picture(uri)}" alt="${esc(alt)}">`;
-  const size = s.device === 'phone' ? null : imageSize(s.after);
-  if (!size) return img;
+  const size = imageSize(s.after);
+  if (!size || (s.device === 'phone' && size.h / size.w > PHONE_SCREEN * 1.05)) return img;
   const pct = (n: number) => `${Math.round(n * 1000) / 10}%`;
   const f = frame && s.focus ? `<i class="focus" style="left: ${pct(s.focus.x)}; top: ${pct(s.focus.y)}; width: ${pct(s.focus.w)}; height: ${pct(s.focus.h)}"></i>` : '';
   // Zooming in (one press of →) scales the picture around the change's center, enough to fill most of the box.
   const zs = zoomScale(s);
   // Scaled around the change's center, then moved toward the middle, but never so far that an edge of the box shows empty.
   const shift = (c: number, k: number) => Math.min(c * (k - 1), Math.max((1 - c) * (1 - k), 0.5 - c));
+  // A change wider than the zoomed view (a whole row on a phone) is shown from its start, where it begins.
+  const cx = s.focus && zs ? s.focus.x + Math.min(s.focus.w, 0.9 / zs) / 2 : 0;
   const zoom =
     frame && s.focus && zs
-      ? ` --zx: ${pct(s.focus.x + s.focus.w / 2)}; --zy: ${pct(s.focus.y + s.focus.h / 2)}; --zs: ${zs}; --tx: ${pct(shift(s.focus.x + s.focus.w / 2, zs))}; --ty: ${pct(shift(s.focus.y + s.focus.h / 2, zs))};`
+      ? ` --zx: ${pct(cx)}; --zy: ${pct(s.focus.y + s.focus.h / 2)}; --zs: ${zs}; --tx: ${pct(shift(cx, zs))}; --ty: ${pct(shift(s.focus.y + s.focus.h / 2, zs))};`
       : '';
   return `<span class="shot" style="--r: ${Math.round((size.w / size.h) * 1000) / 1000};${zoom}">${img}${f}</span>`;
 }
 /** How far to zoom into the change: enough for it to fill most of the picture, at most 2.5 times. Null when it would hardly grow. */
 function zoomScale(s: Review['screens'][number]): number | null {
-  if (!s.focus || s.device === 'phone') return null;
-  const scale = Math.min(2.5, 0.85 / Math.max(s.focus.w, s.focus.h));
+  if (!s.focus) return null;
+  const size = imageSize(s.after);
+  if (s.device === 'phone' && (!size || size.h / size.w > PHONE_SCREEN * 1.05)) return null;
+  // A phone is small on the slide: a change across the whole row still zooms, to the row's start.
+  const width = s.device === 'phone' ? Math.min(s.focus.w, PHONE_ZOOM_WIDTH) : s.focus.w;
+  const scale = Math.min(2.5, 0.85 / Math.max(width, s.focus.h));
   return scale >= 1.4 ? Math.round(scale * 100) / 100 : null;
 }
+/** An icon slide with this many points or fewer shows them at title size: there is room to read them from the back. */
+const FEW_POINTS = 2;
+/** A phone screen's height over its width. */
+const PHONE_SCREEN = 844 / 390;
+/** On a phone, the share of the screen's width a zoom keeps in view at least. */
+const PHONE_ZOOM_WIDTH = 0.4;
 const picture = (uri: unknown) => (typeof uri === 'string' && IMAGE_DATA_URI.test(uri) ? uri : '');
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -81,9 +104,11 @@ const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
  */
 export function renderDeck(review: Review, options: RenderOptions = {}): string {
   const t = labelsFor(review.language, options.labels);
-  const org = review.organization;
+  const org = coverName(review);
   const color = options.color && /^#[0-9a-fA-F]{6}$/.test(options.color) ? options.color : null;
-  const logo = options.logo && /^data:image\/(png|jpeg|svg\+xml|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(options.logo) ? options.logo : null;
+  const dataImage = (uri: string | null | undefined) => (uri && /^data:image\/(png|jpeg|svg\+xml|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(uri) ? uri : null);
+  const logo = dataImage(options.logo);
+  const deckConfig = options.deck ?? defaultDeck();
   const goal = options.goal ?? null;
   const rise = (i: number) => (i ? ` style="--i: ${i}"` : '');
   const nf = new Intl.NumberFormat(localeOf(review.language));
@@ -91,17 +116,29 @@ export function renderDeck(review: Review, options: RenderOptions = {}): string 
     <p class="eyebrow rise">${eyebrow}${extra}</p>
     <h2 class="rise"${rise(1)}>${esc(title)}</h2>
   </header>`;
-  const points = (items: string[], from: number) => `<ul class="points">${items.map((p, j) => `\n      <li class="rise"${rise(j + from)}>${esc(p)}</li>`).join('')}
+  // A point with an icon shows it above its words, in its tone (a deck color or a hex color) or the accent.
+  const point = (p: Point, i: number) => {
+    if (typeof p === 'string') return `<li class="rise"${rise(i)}>${esc(p)}</li>`;
+    const tone = p.tone && isTone(p.tone) ? ((TONES as readonly string[]).includes(p.tone) ? `var(--${p.tone})` : p.tone) : null;
+    const style = [tone ? `--tone: ${tone}` : '', i ? `--i: ${i}` : ''].filter(Boolean).join('; ');
+    return `<li class="rise with-icon"${style ? ` style="${style}"` : ''}><span class="point-icon">${themeIcon(p.icon)}</span>${esc(p.text)}</li>`;
+  };
+  const points = (items: Point[], from: number, extra = '', icons = true) => `<ul class="points${extra}">${items.map((p, j) => `\n      ${point(icons ? p : pointText(p), j + from)}`).join('')}
     </ul>`;
   const logoImg = logo ? `<img class="brand-logo plate" src="${logo}" alt="${esc(org)}">` : '';
 
   const slide = (p: PlannedSlide): string => {
     switch (p.kind) {
       case 'cover': {
-        // The product on the cover: the sprint's first desktop screenshot, large, bleeding off the edge.
-        const heroImage = coverPicture(review);
-        return `<section class="slide cover${heroImage ? ' with-product' : ''}" data-ref="cover">
-  ${heroImage ? `<img class="product rise" style="--i: 2" src="${picture(heroImage)}" alt="">` : '<div class="rings" aria-hidden="true"></div>'}
+        // The product on the cover: a screenshot, large, bleeding off the edge; or the logo, large, on the rings; or the rings alone.
+        const choice = coverChoice(review, deckConfig.cover.picture, dataImage(options.coverLogo) ?? logo);
+        const word = coverTitle(review, deckConfig.cover.title);
+        const art =
+          choice.kind === 'picture'
+            ? `<img class="product rise" style="--i: 2" src="${picture(choice.image)}" alt="">`
+            : `<div class="rings" aria-hidden="true"></div>${choice.kind === 'logo' ? `\n  <div class="cover-logo rise" style="--i: 2"><img src="${choice.image}" alt="${esc(word ?? org)}">${word ? `<span>${esc(word)}</span>` : ''}</div>` : ''}`;
+        return `<section class="slide cover${choice.kind === 'none' ? '' : ' with-product'}" data-ref="cover">
+  ${art}
   ${logoImg}
   ${org ? `<p class="eyebrow rise">${esc(org)}</p>` : ''}
   <h1 class="rise"${rise(1)}>${esc(review.title)}</h1>
@@ -109,14 +146,16 @@ export function renderDeck(review: Review, options: RenderOptions = {}): string 
   ${goal ? `<p class="goal rise"${rise(3)}><b>${esc(t.goalLabel)}</b><span>${esc(goal)}</span></p>` : ''}
 </section>`;
       }
-      case 'headline':
+      case 'headline': {
+        const released = releasedText(review.released, t);
         return `<section class="slide statement" data-ref="headline">
-  <p class="eyebrow rise">${esc(t.summaryTitle)}</p>
+  <p class="eyebrow rise">${esc(t.summaryTitle)}${released ? ` <span class="chip released">${esc(released)}</span>` : ''}</p>
   <h1 class="rise"${rise(1)}>${esc(review.headline ?? '')}</h1>
   <ul class="theme-map">${review.themes.map((th, i) => `\n    <li class="rise"${rise(i + 2)}>${themeIcon(th.icon)}<span>${esc(th.title)}</span></li>`).join('')}
   </ul>
   ${review.summaryNotes ? `<aside class="notes">${esc(review.summaryNotes)}</aside>` : ''}
 </section>`;
+      }
       case 'answered':
         return `<section class="slide" data-ref="answered">
   ${head(esc(t.answeredLabel), t.answeredTitle)}
@@ -126,26 +165,33 @@ export function renderDeck(review: Review, options: RenderOptions = {}): string 
       case 'lastTime': {
         const said = review.lastTime!;
         const done = said.items.filter((m) => m.done).length;
+        // Done, in progress with the themes that moved it, or not yet: a milestone takes several sprints.
+        const item = (m: (typeof said.items)[number], i: number) => {
+          const state = m.done ? 'done' : m.moved?.length ? 'moved' : '';
+          const tag = m.done ? t.statusDone : m.moved?.length ? t.statusMoved : t.statusOpen;
+          return `\n    <li class="rise${state ? ` ${state}` : ''}"${rise(i + 2)}><span class="tag">${esc(tag)}</span><span>${esc(m.text)}</span>${m.moved?.length ? `<small>${esc(m.moved.join(' · '))}</small>` : ''}</li>`;
+        };
         return `<section class="slide" data-ref="lastTime">
   ${head(esc(t.lastTimeLabel), fill(t.lastTimeTitle, { n: done, total: said.items.length }))}
-  <ul class="promises">${said.items.map((m, i) => `\n    <li class="rise ${m.done ? 'done' : ''}"${rise(i + 2)}><span class="tag">${esc(m.done ? t.statusDone : t.statusOpen)}</span><span>${esc(m.text)}</span></li>`).join('')}
+  <ul class="promises">${said.items.map(item).join('')}
   </ul>
 </section>`;
       }
       case 'theme': {
         const th = review.themes[p.index]!;
         const chip = th.value ? ` <span class="chip">${valueIcon(th.value)}${esc(t[`value_${th.value}` as keyof Labels] ?? th.value)}</span>` : '';
-        const alt = th.screen ? (p.layout === 'phone' ? fill(t.onPhone, { name: th.screen.name }) : th.screen.name) : '';
+        const alt = th.screen ? withAbout(p.layout === 'phone' ? fill(t.onPhone, { name: th.screen.name }) : th.screen.name, th.screen.about) : '';
         // A clip plays muted in a loop while its slide is open; the picture is its poster, and what prints.
         const media = !th.screen
           ? ''
           : th.screen.video && VIDEO_DATA_URI.test(th.screen.video)
             ? `<video src="${th.screen.video}" poster="${picture(th.screen.image)}" muted loop playsinline preload="auto" aria-label="${esc(alt)}"></video>`
             : `<img src="${picture(th.screen.image)}" alt="${esc(alt)}">`;
-        const shot = th.screen ? `<figure class="screen ${p.layout === 'phone' ? 'phone ' : ''}rise"${rise(3)}>${media}</figure>` : '';
+        const shot = th.screen ? `<figure class="screen ${p.layout === 'phone' ? 'phone ' : p.layout === 'split' && isTall(th.screen.image) ? 'tall ' : ''}rise"${rise(3)}>${media}</figure>` : '';
         const body =
-          p.layout === 'icon'
-            ? `<div class="tile rise"${rise(2)}>${themeIcon(th.icon)}</div>\n    ${points(th.points, 3)}`
+          p.layout === 'icon' || p.layout === 'text'
+            ? // Points that each have an icon take the theme icon's place; text shows no icons at all.
+              `${p.layout === 'icon' && !th.points.every((x) => typeof x !== 'string') ? `<div class="tile rise"${rise(2)}>${themeIcon(th.icon)}</div>\n    ` : ''}${points(th.points, 3, th.points.length <= FEW_POINTS ? ' few' : '', p.layout === 'icon')}`
             : p.layout === 'full'
               ? `${shot}\n    ${points(th.points, 4)}`
               : `${points(th.points, 2)}\n    ${shot}`;
@@ -162,7 +208,7 @@ export function renderDeck(review: Review, options: RenderOptions = {}): string 
       case 'cards': {
         const themes = p.indexes.map((i) => review.themes[i]!);
         // The points of a theme on a card go to the notes: the card has room for its message only.
-        const notes = themes.map((th) => [th.title, ...th.points].join(': ')).join('\n');
+        const notes = themes.map((th) => [th.title, ...th.points.map(pointText)].join(': ')).join('\n');
         return `<section class="slide" data-ref="cards">
   ${head(esc(t.moreLabel), t.moreTitle)}
   <div class="cards${themes.length === 2 ? ' two' : ''}">${themes
@@ -182,20 +228,49 @@ export function renderDeck(review: Review, options: RenderOptions = {}): string 
       case 'screen': {
         const s = review.screens[p.index]!;
         const steps = zoomScale(s) ? ' data-steps="1"' : '';
+        // The pair takes the slide's width; a very wide picture (a strip) is larger with the pair stacked.
+        const size = imageSize(s.after);
+        // An older full-page phone picture shows its top, one phone screen tall.
+        const ratio = Math.max(size ? Math.round((size.w / size.h) * 1000) / 1000 : 1.6, s.device === 'phone' ? Math.round(1000 / PHONE_SCREEN) / 1000 : 0);
+        const stack = s.device !== 'phone' && ratio >= STACK ? ' stack' : '';
         return `<section class="slide" data-ref="screen-${p.index}"${steps}>
   ${head(esc(s.name), s.caption ?? s.name)}
-  <div class="compare ${s.device === 'phone' ? 'phone' : ''}">
+  <div class="compare${s.device === 'phone' ? ' phone' : ''}${stack}" style="--r: ${ratio}"><div class="pair">
     <figure class="rise"${rise(2)}>
       <figcaption>${esc(t.before)}</figcaption>
       ${shot(s.before, fill(t.beforeAlt, { name: s.name }), s, false)}
     </figure>
     <figure class="after rise"${rise(3)}>
       <figcaption>${esc(t.after)}</figcaption>
-      ${shot(s.after, fill(t.afterAlt, { name: s.name }), s, true)}
+      ${shot(s.after, withAbout(fill(t.afterAlt, { name: s.name }), s.about), s, true)}
     </figure>
+  </div></div>
+</section>`;
+      }
+      case 'audience': {
+        // What changes per group of the audience: a column per group, its name above its lines.
+        const groups = review.forAudience!;
+        return `<section class="slide" data-ref="audience">
+  ${head(esc(t.audienceLabel), t.audienceTitle)}
+  <div class="audience${groups.length === 2 ? ' two' : ''}">${groups
+    .map(
+      (g, i) => `
+    <div class="group rise"${rise(i + 2)}>
+      <h3>${esc(groupName(g.group))}</h3>
+      <ul>${g.lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>
+    </div>`,
+    )
+    .join('')}
   </div>
 </section>`;
       }
+      case 'also':
+        // Every other change a user notices: a compact list in columns, one line each, so the theme slides stay focused.
+        return `<section class="slide also" data-ref="${p.part ? `also-${p.part}` : 'also'}">
+  ${head(esc(t.alsoLabel), t.alsoTitle)}
+  <ul class="also-list${p.lines.length > ALSO_ROOMY ? ' dense' : ''}">${p.lines.map((x, i) => `\n    <li class="rise"${rise(Math.min(i, 8) + 2)}>${esc(x)}</li>`).join('')}
+  </ul>
+</section>`;
       case 'hood':
         return `<section class="slide hood" data-ref="hood">
   ${head(esc(t.hoodLabel), t.hoodTitle)}
@@ -215,11 +290,24 @@ export function renderDeck(review: Review, options: RenderOptions = {}): string 
 </section>`;
         }
         const reached = review.milestones.filter((m) => m.done).length;
+        const count = fill(t.roadmapReached, { n: reached, total: review.milestones.length });
+        const { moved, outside } = roadmapMoves(review);
+        // Themes outside the roadmap are named too, so a sprint that moved no milestone still shows its work.
+        const outsideLine = outside.length ? `\n  <p class="outside rise"${rise(moved.length + 2)}><span class="tag">${esc(t.roadmapOutside)}</span><span>${esc(outside.join(' · '))}</span></p>` : '';
+        if (moved.length) {
+          // What the sprint moved: each milestone with the themes that moved it, then how far the roadmap is.
+          return `<section class="slide" data-ref="roadmap">
+  ${head(esc(t.roadmapLabel), t.roadmapMoved)}
+  <ul class="moved">${moved.map((x, i) => `\n    <li class="rise ${x.milestone.done ? 'done' : ''}"${rise(i + 2)}><span>${esc(x.milestone.text)}</span><small>${esc(x.themes.join(' · '))}</small></li>`).join('')}
+  </ul>${outsideLine}
+  <p class="reached rise"${rise(moved.length + 3)}>${esc(count)}</p>
+</section>`;
+        }
         const next = p.milestones.findIndex((m) => !m.done);
         return `<section class="slide" data-ref="roadmap">
-  ${head(esc(t.roadmapLabel), fill(t.roadmapReached, { n: reached, total: review.milestones.length }))}
+  ${head(esc(t.roadmapLabel), count)}
   <ol class="timeline" style="--n: ${p.milestones.length}">${p.milestones.map((m, i) => `\n    <li class="rise ${m.done ? 'done' : i === next ? 'next' : ''}"${rise(i + 2)}>${i === next ? `<b>${esc(t.roadmapNext)}</b>` : ''}<span>${esc(m.text)}</span></li>`).join('')}
-  </ol>
+  </ol>${outsideLine}
 </section>`;
       }
       case 'usage': {
@@ -266,7 +354,7 @@ export function renderDeck(review: Review, options: RenderOptions = {}): string 
 </section>`;
     }
   };
-  const slides = planDeck(review, options.deck).map(slide);
+  const slides = planDeck(review, deckConfig).map(slide);
   slides[0] = slides[0]!.replace(/class="slide cover/, 'class="slide active cover');
 
   const hasNotes = slides.some((x) => x.includes('<aside class="notes">'));
@@ -307,10 +395,10 @@ ${slides.join('\n\n')}
 
 <div class="progress" aria-hidden="true"></div>
 <div class="counter" aria-live="polite"></div>
-<button class="edit-button" type="button" hidden>${esc(t.edit)}</button>
+<button class="edit-button" type="button" aria-label="${esc(t.edit)}" title="${esc(t.edit)}" hidden>${buttonIcon('edit')}</button>
 <div class="edit-panel" role="dialog" hidden><p>${esc(t.editStart)}</p><code></code><button type="button">${esc(t.copy)}</button></div>
-<button class="download-button" type="button" aria-haspopup="menu" hidden>${esc(t.download)}</button>
-<div class="download-menu" role="menu" hidden><button type="button" role="menuitem" data-get="pdf">${esc(t.downloadPdf)}</button><a role="menuitem" data-get="html" download>${esc(t.downloadHtml)}</a><a role="menuitem" data-get="pptx" download hidden>${esc(t.downloadPptx)}</a></div>
+<button class="download-button" type="button" aria-haspopup="menu" aria-label="${esc(t.download)}" title="${esc(t.download)}" hidden>${buttonIcon('download')}</button>
+<div class="download-menu" role="menu" data-file-name="${esc(fileName(review))}"${options.pptxBeside ? ' data-pptx-beside' : ''} hidden><button type="button" role="menuitem" data-get="pdf">${buttonIcon('pdf')}<span>${esc(t.downloadPdf)}</span></button><a role="menuitem" data-get="pptx" download hidden>${buttonIcon('pptx')}<span>${esc(t.downloadPptx)}</span></a><a role="menuitem" data-get="html" download>${buttonIcon('html')}<span>${esc(t.downloadHtml)}</span></a></div>
 <div class="hint" aria-hidden="true"><kbd>←</kbd> <kbd>→</kbd> ${esc(t.hintBrowse)} · <kbd>F</kbd> ${esc(t.hintFullscreen)} · <kbd>P</kbd> ${esc(t.hintPresenter)}${hasNotes ? ` · <kbd>N</kbd> ${esc(t.hintNotes)}` : ''}</div>
 
 <script>
@@ -321,247 +409,3 @@ ${script(t, lang)}
 `;
 }
 
-/** Navigation, the count-up of numbers, the self-drawing icons and the presenter window. */
-function script(t: Labels, lang: string): string {
-  const L = JSON.stringify({
-    presenter: t.presenter,
-    prev: t.previousSlide,
-    next: t.nextSlide,
-    slideOf: t.slideOf,
-    noNotes: t.noNotes,
-    upNext: t.upNext,
-    last: t.lastSlide,
-    copy: t.copy,
-    copied: t.copied,
-    lang,
-  }).replace(/</g, '\\u003c');
-  return `(function () {
-  var L = ${L};
-  var slides = Array.prototype.slice.call(document.querySelectorAll('.slide'));
-  var progress = document.querySelector('.progress');
-  var counter = document.querySelector('.counter');
-  var current = 0;
-  var reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  var nf = new Intl.NumberFormat(L.lang);
-
-  // A number counts up from zero when its slide opens.
-  function countUp(slide) {
-    if (reducedMotion) return;
-    Array.prototype.forEach.call(slide.querySelectorAll('[data-count]'), function (el) {
-      var target = parseInt(el.getAttribute('data-count'), 10) || 0;
-      var startAt = null;
-      function step(now) {
-        if (startAt === null) startAt = now;
-        var k = Math.min(1, (now - startAt) / 600);
-        el.textContent = nf.format(Math.round(target * (1 - Math.pow(1 - k, 3))));
-        if (k < 1) requestAnimationFrame(step);
-      }
-      el.textContent = '0';
-      requestAnimationFrame(step);
-    });
-  }
-
-  // A slide with steps (a zoom into the change) takes them before moving on.
-  var step = 0;
-  function forward() {
-    var steps = parseInt(slides[current].getAttribute('data-steps') || '0', 10);
-    if (step < steps) { step++; slides[current].classList.add('zoomed'); return; }
-    show(current + 1);
-  }
-  function back() {
-    if (step > 0) { step--; slides[current].classList.remove('zoomed'); return; }
-    show(current - 1);
-  }
-  function show(n) {
-    n = Math.max(0, Math.min(slides.length - 1, n));
-    slides[current].classList.remove('zoomed');
-    step = 0;
-    slides[current].classList.remove('active');
-    current = n;
-    slides[current].classList.add('active');
-    progress.style.width = ((current + 1) / slides.length * 100) + '%';
-    counter.textContent = (current + 1) + ' / ' + slides.length;
-    try { if (history.replaceState) history.replaceState(null, '', '#' + (current + 1)); } catch (e) { /* not allowed in an embedded preview */ }
-    countUp(slides[current]);
-    // Only the open slide's clips play, and none with reduced motion: the poster stays.
-    Array.prototype.forEach.call(document.querySelectorAll('video'), function (v) {
-      if (!reducedMotion && slides[current].contains(v)) { var p = v.play(); if (p && p.catch) p.catch(function () {}); }
-      else v.pause();
-    });
-    tellPresenter();
-    // Embedded (the editor's preview, a landing page): tell the page around it where we are.
-    if (window.parent !== window) window.parent.postMessage({ type: 'sprint-review:slide', n: current + 1, total: slides.length }, '*');
-  }
-  // ...and let it move the deck: { type: 'sprint-review:go', to: 3 | 'next' | 'prev' | 'theme-2' }.
-  window.addEventListener('message', function (e) {
-    var d = e.data;
-    if (window.parent === window || e.source !== window.parent || !d || d.type !== 'sprint-review:go') return;
-    if (d.to === 'next') forward();
-    else if (d.to === 'prev') back();
-    else if (typeof d.to === 'number') show(d.to - 1);
-    else if (typeof d.to === 'string') {
-      // A part of the review, such as theme-2: the slide that shows it (a card counts).
-      var at = slides.findIndex(function (s) { return s.getAttribute('data-ref') === d.to || !!s.querySelector('[data-ref="' + d.to.replace(/[^\\w-]/g, '') + '"]'); });
-      if (at !== -1) show(at);
-    }
-  });
-  // Edit: only on the deck opened from your own disk, never in a published deck or a preview.
-  // A file can't start the editor, so the button opens it when it runs and else shows how to start it.
-  var editButton = document.querySelector('.edit-button');
-  var editPanel = document.querySelector('.edit-panel');
-  var EDITOR = 'http://127.0.0.1:4321/';
-  if (location.protocol === 'file:' && window.parent === window && editButton && editPanel) {
-    var path = decodeURIComponent(location.pathname).replace(/^\\/([A-Za-z]:)/, '$1').replace(/[^\\/]*$/, 'review.json');
-    var command = 'npx @guuskeunen/sprint-review edit "' + path + '"';
-    editPanel.querySelector('code').textContent = command;
-    editButton.hidden = false;
-    editButton.addEventListener('click', function () {
-      fetch(EDITOR, { mode: 'no-cors', signal: AbortSignal.timeout ? AbortSignal.timeout(1500) : undefined })
-        .then(function () { editPanel.hidden = true; window.open(EDITOR, 'sprint-review-editor'); })
-        .catch(function () { editPanel.hidden = !editPanel.hidden; });
-    });
-    var copyButton = editPanel.querySelector('button');
-    copyButton.addEventListener('click', function () {
-      navigator.clipboard.writeText(command).then(function () { copyButton.textContent = L.copied; setTimeout(function () { copyButton.textContent = L.copy; }, 1500); });
-    });
-  }
-
-  // Download: only on a deck opened from a website, where viewers have no file of their own.
-  // PDF prints every slide as a page; HTML is this file, which works offline; PowerPoint when a deck.pptx sits beside it.
-  var downloadButton = document.querySelector('.download-button');
-  var downloadMenu = document.querySelector('.download-menu');
-  if (/^https?:$/.test(location.protocol) && window.parent === window && downloadButton && downloadMenu) {
-    var here = location.href.split('#')[0];
-    var name = (document.title || 'sprint-review').toLowerCase().replace(/[^a-z0-9\u00c0-\u024f]+/g, '-').replace(/^-+|-+$/g, '') || 'sprint-review';
-    var htmlLink = downloadMenu.querySelector('[data-get="html"]');
-    htmlLink.href = here;
-    htmlLink.setAttribute('download', name + '.html');
-    var pptxLink = downloadMenu.querySelector('[data-get="pptx"]');
-    var pptxUrl = new URL('deck.pptx', here).href;
-    fetch(pptxUrl, { method: 'HEAD' }).then(function (r) {
-      if (!r.ok) return;
-      pptxLink.href = pptxUrl;
-      pptxLink.setAttribute('download', name + '.pptx');
-      pptxLink.hidden = false;
-    }).catch(function () {});
-    var setOpen = function (open) { downloadMenu.hidden = !open; downloadButton.setAttribute('aria-expanded', String(open)); };
-    downloadButton.hidden = false;
-    downloadButton.setAttribute('aria-expanded', 'false');
-    downloadButton.addEventListener('click', function () { setOpen(downloadMenu.hidden); });
-    downloadMenu.querySelector('[data-get="pdf"]').addEventListener('click', function () { setOpen(false); window.print(); });
-    downloadMenu.addEventListener('click', function (e) { if (e.target.closest('a')) setOpen(false); });
-    document.addEventListener('click', function (e) { if (!e.target.closest('.download-button, .download-menu')) setOpen(false); });
-    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') setOpen(false); });
-  }
-
-  window.addEventListener('hashchange', function () {
-    var n = parseInt((location.hash || '').slice(1), 10);
-    if (n > 0 && n - 1 !== current) show(n - 1);
-  });
-
-  document.addEventListener('keydown', function (e) {
-    if (e.target && e.target.closest && e.target.closest('.edit-button, .edit-panel, .download-button, .download-menu')) return;
-    if (['ArrowRight', 'ArrowDown', 'PageDown', ' ', 'Enter'].indexOf(e.key) !== -1) { e.preventDefault(); forward(); }
-    else if (['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace'].indexOf(e.key) !== -1) { e.preventDefault(); back(); }
-    else if (e.key === 'Home') show(0);
-    else if (e.key === 'End') show(slides.length - 1);
-    else if (e.key === 'n' || e.key === 'N') document.body.classList.toggle('show-notes');
-    else if (e.key === 'f' || e.key === 'F') toggleFullscreen();
-    else if (e.key === 'p' || e.key === 'P') openPresenter();
-  });
-
-  function toggleFullscreen() {
-    try {
-      if (document.fullscreenElement) document.exitFullscreen();
-      else document.documentElement.requestFullscreen().catch(function () {});
-    } catch (e) {}
-  }
-
-  var hint = document.querySelector('.hint');
-  var hintTimer = null;
-  function wakeHint() {
-    hint.classList.remove('quiet');
-    clearTimeout(hintTimer);
-    hintTimer = setTimeout(function () { hint.classList.add('quiet'); }, 4000);
-  }
-  document.addEventListener('mousemove', wakeHint);
-
-  // The presenter window: notes, the next slide and a timer, for the presenter's own screen.
-  var presenter = null;
-  var startedAt = null;
-  function slideTitle(slide) {
-    var h = slide && slide.querySelector('h1, h2');
-    return h ? h.textContent.trim() : '';
-  }
-  function fmt(s, v) { return s.replace(/\\{(\\w+)\\}/g, function (m, k) { return k in v ? v[k] : m; }); }
-  function tellPresenter() {
-    if (!presenter || presenter.closed) return;
-    var notes = slides[current].querySelector('.notes');
-    presenter.postMessage({
-      type: 'state',
-      place: fmt(L.slideOf, { n: current + 1, total: slides.length }),
-      title: slideTitle(slides[current]),
-      next: current + 1 < slides.length ? fmt(L.upNext, { title: slideTitle(slides[current + 1]) }) : L.last,
-      notes: notes ? notes.textContent.trim() : '',
-      startedAt: startedAt
-    }, '*');
-  }
-  function openPresenter() {
-    if (presenter && !presenter.closed) { presenter.focus(); return; }
-    // Labels come from the config: escaped before they go into the presenter window's HTML.
-    var h = function (s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); };
-    var page = '<!doctype html><html><head><meta charset="utf-8"><title>' + h(L.presenter) + '</title><style>'
-      + 'body{margin:0;font-family:ui-sans-serif,system-ui,sans-serif;background:#0f172a;color:#e2e8f0;display:grid;grid-template-rows:auto 1fr auto;height:100vh}'
-      + 'header,footer{display:flex;justify-content:space-between;align-items:center;padding:16px 24px;font-size:14px;color:#94a3b8}'
-      + 'main{padding:8px 24px;overflow:auto}h1{font-size:28px;margin:0 0 16px;color:#fff}#notes{font-size:22px;line-height:1.5;white-space:pre-line}'
-      + '.empty{color:#64748b}#time{font-variant-numeric:tabular-nums;font-size:22px;color:#fff}'
-      + 'button{font:inherit;background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:8px;padding:8px 16px;cursor:pointer}button:hover{background:#334155}'
-      + '</style></head><body><header><span id="place"></span><span id="time">0:00</span></header>'
-      + '<main><h1 id="title"></h1><p id="notes"></p></main>'
-      + '<footer><button id="prev">' + h(L.prev) + '</button><span id="next"></span><button id="forward">' + h(L.next) + '</button></footer>'
-      + '<script>var since=null,empty=' + JSON.stringify(L.noNotes) + ';'
-      + 'function go(to){opener&&opener.postMessage({type:"go",to:to},"*")}'
-      + 'document.getElementById("prev").onclick=function(){go("prev")};document.getElementById("forward").onclick=function(){go("next")};'
-      + 'addEventListener("keydown",function(e){if(["ArrowRight","ArrowDown","PageDown"," ","Enter"].indexOf(e.key)>-1){e.preventDefault();go("next")}else if(["ArrowLeft","ArrowUp","PageUp","Backspace"].indexOf(e.key)>-1){e.preventDefault();go("prev")}});'
-      + 'addEventListener("message",function(e){var s=e.data;if(!s||s.type!=="state")return;since=s.startedAt;'
-      + 'document.getElementById("place").textContent=s.place;document.getElementById("title").textContent=s.title;'
-      + 'var n=document.getElementById("notes");n.textContent=s.notes||empty;n.className=s.notes?"":"empty";'
-      + 'document.getElementById("next").textContent=s.next});'
-      + 'setInterval(function(){if(!since)return;var t=Math.floor((Date.now()-since)/1000);document.getElementById("time").textContent=Math.floor(t/60)+":"+String(t%60).padStart(2,"0")},1000);'
-      + 'opener&&opener.postMessage({type:"ready"},"*");<\\/script></body></html>';
-    var url = URL.createObjectURL(new Blob([page], { type: 'text/html' }));
-    presenter = window.open(url, 'sprint-review-presenter', 'popup,width=900,height=560');
-    if (!presenter) document.body.classList.add('show-notes');
-  }
-  window.addEventListener('message', function (e) {
-    if (!presenter || e.source !== presenter || !e.data) return;
-    if (e.data.type === 'ready') { if (startedAt === null) startedAt = Date.now(); tellPresenter(); }
-    else if (e.data.type === 'go') { if (e.data.to === 'prev') back(); else forward(); }
-  });
-  function onEdit(e) { return e.target && e.target.closest && e.target.closest('.edit-button, .edit-panel, .download-button, .download-menu'); }
-  document.addEventListener('click', function (e) {
-    if (onEdit(e)) return;
-    if (e.clientX < window.innerWidth / 3) back(); else forward();
-  });
-  var touchX = null;
-  document.addEventListener('touchstart', function (e) { touchX = e.touches[0].clientX; }, { passive: true });
-  document.addEventListener('touchend', function (e) {
-    if (touchX === null) return;
-    var dx = e.changedTouches[0].clientX - touchX;
-    if (Math.abs(dx) > 40) { if (dx < 0) forward(); else back(); }
-    touchX = null;
-  });
-
-  // The icons draw themselves: every shape gets a length of 1.
-  Array.prototype.forEach.call(document.querySelectorAll('.tile .icon, .card-icon .icon'), function (icon) {
-    Array.prototype.forEach.call(icon.querySelectorAll('path, circle, rect, line, polyline, polygon, ellipse'), function (shape) {
-      shape.setAttribute('pathLength', '1');
-    });
-    icon.classList.add('draw');
-  });
-
-  var start = parseInt((location.hash || '').slice(1), 10);
-  show(start > 0 ? start - 1 : 0);
-  wakeHint();
-})();`;
-}

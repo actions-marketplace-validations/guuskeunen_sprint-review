@@ -5,7 +5,7 @@ product:
   name: {{name}}
   # One or two sentences on what the product is and who uses it. The AI uses this to explain
   # changes in terms your audience knows.
-  description: ""
+  description: {{description}}
 
 # Shown on the cover and the "What we gain" slide.
 organization: ""
@@ -19,12 +19,14 @@ language: English
 
 sprint:
   days: 14
+  # branch: develop      # read the sprint from this branch (origin/develop when fetched), whatever is checked out
 
-# Your brand. The logo can be PNG, JPG, SVG or WebP.
+# Your brand: the logo, color and fonts come from your website. What you set below wins over it.
 brand:
-  color: "#4f46e5"
-  # logo: ./logo.png
-  # from: ./our-template.pptx           # take color, fonts and logo from your own PowerPoint
+  {{website}}
+  # color: "#4f46e5"
+  # logo: ./logo.png                    # PNG, JPG, SVG or WebP
+  # from: ./our-template.pptx           # or take them from your own PowerPoint
   # theme: light                        # light or dark
   # fonts: { heading: "Playfair Display", body: Inter }
 
@@ -33,6 +35,17 @@ brand:
 productPaths:
   # - src/
   # - app/
+
+# Folders a commit must touch to be read at all; other commits are left out. Leave empty to read
+# every commit. For a review of only your n8n workflows, set it to their folder.
+# onlyPaths:
+#   - workflows/
+
+# n8n workflows kept in git as JSON: each commit that changes one gets a summary of what changed
+# (nodes added, removed or changed, connections). Only names go to the AI, never setting values.
+# n8n:
+#   workflows:
+#     - workflows/
 
 # Commits whose subject matches one of these patterns are skipped entirely.
 ignore:
@@ -48,7 +61,7 @@ ignore:
 #   - Call the mobile app "the app", never "the mobile client".
 
 # Before and after screenshots (optional). See docs/screenshots.md.
-# screenshots:
+{{screenshots}}
 #   source: git                          # git, folder, capture or none
 #   dir: e2e/__screenshots__             # where your visual test pictures live
 #   names:
@@ -59,6 +72,9 @@ ignore:
 # Milestones: lines like "- [x] Online booking" in this file become the roadmap slide.
 roadmap: ROADMAP.md
 
+# Release notes: versions in this file dated inside the sprint go to the writer. Default: CHANGELOG.md, CHANGES.md or HISTORY.md; false to skip.
+# changelog: CHANGELOG.md
+
 # Usage numbers (optional): a JSON file you produce, like
 # [{ "label": "orders placed", "value": 312, "previous": 268 }]
 # usage: ./usage.json
@@ -66,8 +82,12 @@ roadmap: ROADMAP.md
 # Let the writer rewrite the lines the second reader got stuck on, once.
 revise: true
 
-# Pull request descriptions as context: auto uses GITHUB_TOKEN when it's set.
-# github: { pullRequests: auto }
+# Pull request descriptions and GitHub release notes as context: auto uses GITHUB_TOKEN when it's set.
+# github: { pullRequests: auto, releases: auto }
+
+# The issues commits and pull requests close (Fixes #12), as the why: GitHub with the same token.
+# Linear (LINEAR_API_KEY) and Jira (JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN) are off until you list your keys.
+# issues: { github: auto, linear: false, jira: false }
 
 # Post the summary to Slack after each run (webhook from SLACK_WEBHOOK_URL).
 # slack: true
@@ -80,4 +100,4 @@ model:
 output:
   dir: sprint-reviews
   markdown: true
-  pptx: false                            # also write deck.pptx
+  pptx: auto                             # deck.pptx too when pptxgenjs is installed; false turns it off
