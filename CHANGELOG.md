@@ -2,6 +2,25 @@
 
 All notable changes are listed here, written per release from the commit messages ([Conventional Commits](https://www.conventionalcommits.org)). Versions follow [Semantic Versioning](https://semver.org).
 
+## [0.10.1](https://github.com/guuskeunen/sprint-review/compare/sprint-review-v0.10.0...sprint-review-v0.10.1) (2026-12-11)
+
+
+### Fixed
+
+* **screens:** close-ups only for the themes with a slide of their own ([#130](https://github.com/guuskeunen/sprint-review/issues/130)) ([712cb33](https://github.com/guuskeunen/sprint-review/commit/712cb33ce5473b44f505d2750a798a54c70ed8eb))
+
+## [0.10.0](https://github.com/guuskeunen/sprint-review/compare/sprint-review-v0.9.0...sprint-review-v0.10.0) (2026-12-11)
+
+
+### Added
+
+* **screens:** a close-up script starts from its page and the kit's fixtures, not from guesses ([#129](https://github.com/guuskeunen/sprint-review/issues/129)) ([b0e238e](https://github.com/guuskeunen/sprint-review/commit/b0e238e677011f14f4bab3b8168e2be0f50039c9))
+
+
+### Docs
+
+* what a chat can't do comes first: close-ups, the picture check, reviews from CI ([#127](https://github.com/guuskeunen/sprint-review/issues/127)) ([a9c4104](https://github.com/guuskeunen/sprint-review/commit/a9c410478d7e17ad08fb7cc9e1a2f9258e782a98))
+
 ## [0.9.0](https://github.com/guuskeunen/sprint-review/compare/sprint-review-v0.8.0...sprint-review-v0.9.0) (2026-12-11)
 
 
