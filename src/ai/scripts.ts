@@ -24,6 +24,8 @@ export interface ScriptRequest {
   /** The kit file, from the repository root, and the import path a script in the scripts folder uses for it. */
   kit: SourceFile & { importPath: string };
   files: SourceFile[];
+  /** Scripts that took a good close-up in earlier reviews, the closest to this theme first: how this app is opened and searched. */
+  examples?: { key: string; script: string }[];
   /** The earlier try, when this is the retry: its script, what the command printed, and the picture it took. */
   retry?: { script: string; output: string; picture: Buffer | null; why: string; page?: string | null };
 }
@@ -37,9 +39,10 @@ export const PAGE_CHARS = 12_000;
 
 /** One script, or null when the model wrote none that names the key. */
 export async function writeScript(model: ModelClient, config: Config, request: ScriptRequest): Promise<string | null> {
-  const { theme, key, kit, files, retry } = request;
+  const { theme, key, kit, files, retry, examples = [] } = request;
   const messages = [
     untrusted(kit.text, `the kit file ${kit.path}: what a script imports, with an example`, KIT_CHARS),
+    ...(examples.length ? [untrusted(examples.map((e) => `--- ${e.key}.spec.ts\n${e.script}`).join('\n\n'), 'scripts that took a good close-up in earlier reviews of this product: follow how they open screens and find elements, not what they photograph', KIT_CHARS)] : []),
     untrusted(files.map((f) => `--- ${f.path}\n${f.text}`).join('\n\n') || '(no frontend files changed)', "the theme's changed frontend files, as they are now"),
     untrusted(slideOf(theme), 'the slide the close-up goes on'),
     [
@@ -75,7 +78,8 @@ function scriptSystem(c: Config): string {
     'Show the feature in use: bring it into the state the slide describes (open the panel or dialog, fill in the fields, choose an option, so results and verdicts show) before the picture.',
     'Photograph the whole section that holds the change, such as the board with its open panel or the form with its result beside it: not the smallest card or button, and not the whole page.',
     'When the feature calls an API the kit does not answer, answer it in the script with page.route and made-up data. Never use real names, email addresses or customer data.',
-    'One test, no retries and no waits on time alone. Write only the script.',
+    'One test, no retries and no waits on time alone. Start the test with test.setTimeout(30_000) and page.setDefaultTimeout(5_000), so an element that is not there fails in seconds: the error then says which one, and the retry can fix it.',
+    'Write only the script.',
     UNTRUSTED_RULE,
   ].join('\n');
 }
